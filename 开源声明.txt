@@ -1,0 +1,49 @@
+﻿MCOn-line 第三方组件与开源声明
+====================================================
+
+一、openp2p（内置的 openp2p.exe）
+项目：OpenP2P — https://github.com/openp2p-cn/openp2p
+许可证：MIT License，Copyright (c) 2021 OpenP2P.cn
+本工具以原样、未修改的二进制形式内置并分发 openp2p.exe，MIT 许可证全文见下。
+
+    MIT License
+    Copyright (c) 2021 OpenP2P.cn
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+二、界面与打包运行时
+Flet（Python 桌面界面框架）：Apache License 2.0 — https://github.com/flet-dev/flet
+其中包含 Flutter / Dart 运行时（BSD 3-Clause）与若干第三方包，各自遵循其原许可证。
+PyInstaller（打包器）：GPL 2.0 附 bootloader 例外条款，允许分发打包产物。
+
+三、关于本工具自身
+MCOn-line 的界面、参数拼装、日志解析、进程管理代码为本项目原创（main.py）。
+本工具未复制、未修改 OpenP2P Launcher（OPL）的代码或界面，仅调用同一个开源 openp2p 命令行程序，
+因此两者在同一个公共网络上可以互通。
+
+四、使用范围说明
+1. openp2p 公共网络是一个免费、靠"共享带宽"运转的网络：你贡献多少带宽，才被允许使用别人的共享节点。
+   本工具默认把本机网卡速率的一半（封顶 50 Mbps）作为共享带宽，符合该网络的 fair-use 逻辑。
+2. 本项目源代码禁止用于任何违法用途。用于个人、朋友之间的联机是合理的；若要用于商业售卖或大规模商业分发，
+   请自行确认与 openp2p 服务条款、以及 Minecraft / Mojang 商标使用规范不冲突
+   （Minecraft 是 Mojang Studios 的商标，本项目与 Mojang 无任何关联，也未被其授权）。
+
+五、图标说明
+界面与 exe 图标按使用者提供的素材重制。若该素材来自第三方图库或他人作品，
+请自行确认其授权范围；如需完全规避风险，建议替换为自绘或 CC0 图标。

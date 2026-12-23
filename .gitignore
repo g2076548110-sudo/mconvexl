@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+
+# 构建产物与临时文件
+build/
+dist/
+*.spec
+*.exe
+!openp2p.exe
+*.log
+*.tmp
+*.bak
+*.zip
+
+# 本地配置与私密信息
+.env
+.env.*
+mc_gui_settings.json
+ui.local.json
+
+# IDE / 操作系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 本地专用文档与开发辅助文件
+使用说明.txt
+UI参数面板.txt
+UI调参器.html

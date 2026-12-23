@@ -1,0 +1,133 @@
+{
+  "window": {
+    "width": 1180,
+    "height": 700,
+    "min_width": 1000,
+    "min_height": 620,
+    "padding": 0
+  },
+  "layout": {
+    "spacing": 6,
+    "card_radius": 0,
+    "card_padding": 20,
+    "bar_pad_v": 7,
+    "bar_pad_h": 16,
+    "inner_radius": 0,
+    "card_inner_spacing": 8,
+    "uid_box_pad_v": 8,
+    "uid_box_pad_h": 12,
+    "addr_box_pad_v": 8,
+    "addr_box_pad_h": 14
+  },
+  "header": {
+    "logo": 36,
+    "logo_radius": 20,
+    "logo_img": 47,
+    "title_size": 19,
+    "sub_size": 13,
+    "spacing": 9,
+    "chip_pad_v": 5,
+    "chip_pad_h": 11,
+    "chip_radius": 20,
+    "chip_icon": 14,
+    "chip_text": 13
+  },
+  "tab": {
+    "pad_v": 5,
+    "pad_h": 9,
+    "radius": 17,
+    "spacing": 7,
+    "icon": 12,
+    "text": 15
+  },
+  "field": {
+    "radius": 6,
+    "text_size": 15,
+    "label_size": 12.5,
+    "pad_v": 18,
+    "pad_h": 14,
+    "host_width": 200,
+    "guest_uid_width": 300,
+    "port_width": 256,
+    "share_width": 200,
+    "row_spacing": 14,
+    "em_text_size": 21,
+    "em_label_size": 13,
+    "em_border": 2,
+    "em_pad_v": 19
+  },
+  "uid": {
+    "size": 30,
+    "label_size": 15
+  },
+  "addr": {
+    "size": 18
+  },
+  "share": {
+    "hint_size": 13,
+    "spacing": 10
+  },
+  "status": {
+    "dot": 9,
+    "text_size": 15,
+    "row_spacing": 8,
+    "link_size": 13,
+    "link_pad_v": 3,
+    "link_pad_h": 9,
+    "link_radius": 9,
+    "spacing": 10
+  },
+  "button": {
+    "pad_v": 18,
+    "pad_h": 14,
+    "radius": 15,
+    "text_size": 15
+  },
+  "log": {
+    "pad": 6,
+    "title_size": 14,
+    "icon": 12,
+    "spacing": 6,
+    "empty_size": 13,
+    "card_pad_v": 8,
+    "card_pad_h": 8
+  },
+  "tip": {
+    "size": 12
+  },
+  "hint": {
+    "size": 14
+  },
+  "text": {
+    "app_title": "MCOn-line",
+    "subtitle": "",
+    "home_title": "联机中心",
+    "home_subtitle": "和朋友轻松连接，一起玩游戏。",
+    "nav_tutorial": "使用教程",
+    "chip_admin": "管理员权限",
+    "chip_normal": "普通权限",
+    "tab_host": "创建房间",
+    "tab_guest": "加入房间",
+    "host_port_label": "游戏中创建的端口",
+    "host_uid_hint": "你的连接 UID（启动后即在线，把它发给好友）",
+    "btn_copy_uid": "复制 UID",
+    "btn_regen_uid": "换一个",
+    "guest_uid_label": "房主 UID",
+    "guest_port_label": "房间端口（房主设置的）",
+    "local_port_label": "本地代理端口（自动跟随，不用填）",
+    "guest_hint": "启动后：在游戏的联机菜单里连接下面的地址",
+    "btn_copy_addr": "复制地址",
+    "share_label": "共享带宽（Mbps）",
+    "share_hint": "默认不用管",
+    "btn_start_host": "启动联机",
+    "btn_start_guest": "启动隧道",
+    "btn_stop": "停止",
+    "btn_tutorial": "使用教程",
+    "tutorial_title": "使用教程",
+    "log_title": "实时日志",
+    "btn_open_log": "打开日志目录",
+    "btn_clear_log": "清空日志",
+    "log_placeholder": "等待启动…（这里会实时显示 openp2p 的 DHT 连接、打洞过程）",
+    "tip": "提示：连不上时先确认房主状态为“在线-启动联机”，且玩家填的 UID / 端口与房主界面显示一致。"
+  }
+}
