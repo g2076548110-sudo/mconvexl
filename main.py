@@ -45,7 +45,7 @@ except Exception:          # pragma: no cover
     tutorial_ui = None
 
 APP_TITLE = "MCOn-line"
-APP_VERSION = "v4.16"
+APP_VERSION = "v4.17"
 
 # 公共 openp2p 令牌（普通玩家无需注册账号）
 DEFAULT_TOKEN = "11602319472897248650"
@@ -74,17 +74,16 @@ TUTORIAL_LEGACY = [
         "4. 「正版验证」下拉选「禁用 + 修复 UUID」，这样没正版的人也能进、存档也不会串。",
         "5. 点「创建局域网世界」，记住自己设的这个端口号。",
         "6. 回到桌面打开 MCOn-line，把这个端口号填进顶部的端口输入框。",
-        "7. 复制下方显示的 UID，发给要联机的朋友。",
+        "7. 点击「一键复制房间信息」，把整段内容发给要联机的朋友（也可以单独复制 UID）。",
         "8. 点「启动联机」，等左边的圆点变蓝（= 启动成功），然后回房间等朋友进来。",
     ]),
     ("② 加入房间（玩家）", [
         "0. 先确认自己也装了「自定义局域网联机」mod 并启用，否则连上会提示正版验证失败。",
         "1. 打开 MCOn-line，点上方「加入房间」。",
-        "2. 把房主朋友发给你的 UID 粘贴进「房主 UID」框。",
-        "3. 把房主设置的端口号填进「房间端口」。",
-        "4. 复制下方显示的 IP 地址，点「启动隧道」。",
-        "5. 打开我的世界 → 多人游戏 → 直接连接，把刚才复制的地址粘贴进去，进入游戏。",
-        "6. 还进不去：多半是 UID 或端口跟房主界面对不上，让房主重新发一遍 UID + 端口再试。",
+        "2. 点击「一键粘贴房间信息」，自动填入房主发来的 UID 和房间端口（也可以手动填写）。",
+        "3. 确认信息无误后点「启动隧道」，复制下方显示的 IP 地址。",
+        "4. 打开我的世界 → 多人游戏 → 直接连接，把刚才复制的地址粘贴进去，进入游戏。",
+        "5. 还进不去：多半是 UID 或端口跟房主界面对不上，让房主重新点「一键复制房间信息」发给你再试。",
     ]),
 ]
 
@@ -231,6 +230,8 @@ UI_DEFAULTS = {
         "host_uid_hint": "你的连接 UID（启动后即在线，把它发给好友）",
         "btn_copy_uid": "复制 UID",
         "btn_regen_uid": "换一个",
+        "btn_copy_room_info": "一键复制房间信息",
+        "btn_paste_room_info": "一键粘贴房间信息",
         "guest_uid_label": "房主 UID",
         "guest_port_label": "房间端口（房主设置的）",
         "local_port_label": "本地代理端口（自动跟随，不用填）",
@@ -757,6 +758,72 @@ def gen_uid() -> str:
     return "mc" + "".join(random.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(8))
 
 
+ROOM_INFO_HEADER = "联机房间信息（MCON 联机中心）"
+
+
+def build_room_info(uid: str, port: int) -> str:
+    return "{}\n房主 UID：{}\n房间端口：{}".format(
+        ROOM_INFO_HEADER, str(uid or "").strip(), int(port))
+
+
+def parse_room_info(text):
+    """解析联机房间分享文本，返回 (info, error)；兼容旧标签与全角/半角冒号。"""
+    raw = str(text or "").replace("\ufeff", "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return None, "剪贴板为空，请先复制房主发来的联机房间信息。"
+    if len(raw) > 20000:
+        return None, "无法识别联机房间信息：剪贴板内容过长。"
+    re_i = re.I
+
+    uid_raw = ""
+    for pat in (
+        r"(?:房主|对方|主人)\s*(?:UID|ID|用户\s*ID|用户ID)(?:\s*[（(][^）)\n]{0,24}[）)])?\s*[:：=]\s*([A-Za-z0-9_.\-]{1,64})",
+        r"(?<![A-Za-z0-9_])(?:UID|用户\s*ID|用户ID)(?:\s*[（(][^）)\n]{0,24}[）)])?\s*[:：=]\s*([A-Za-z0-9_.\-]{1,64})",
+    ):
+        m = re.search(pat, raw, re_i)
+        if m:
+            uid_raw = m.group(1).strip()
+            break
+
+    port_raw = ""
+    for pat in (
+        r"(?:房主\s*)?(?:游戏端口|房间端口|房主端口)(?:\s*[（(][^）)\n]{0,24}[）)])?\s*[:：=]\s*(\d{1,6})",
+        r"(?:^|\n)\s*(?:房主\s*)?端口\s*[:：=]\s*(\d{1,6})",
+    ):
+        m = re.search(pat, raw, re_i)
+        if m:
+            port_raw = m.group(1).strip()
+            break
+
+    if not any((uid_raw, port_raw)):
+        return None, "无法识别联机房间信息：请让房主在「创建房间」点击「一键复制房间信息」后再发给你。"
+
+    invalid, missing = [], []
+    if not uid_raw:
+        has_label = bool(re.search(r"UID\s*(?:[（(][^）)\n]{0,24}[）)])?\s*[:：=]", raw, re_i))
+        (invalid if has_label else missing).append("房主 UID")
+    if not port_raw:
+        has_label = bool(re.search(
+            r"(?:(?:游戏端口|房间端口|房主端口)\s*(?:[（(][^）)\n]{0,24}[）)])?\s*[:：=])"
+            r"|(?:(?:^|\n)\s*(?:房主\s*)?端口\s*[:：=])", raw))
+        (invalid if has_label else missing).append("房间端口")
+    if invalid:
+        return None, "房间信息格式错误：{}字段内容无效，请让房主重新复制房间信息。".format("、".join(invalid))
+    if missing:
+        return None, "房间信息不完整：缺少{}。请让房主重新复制房间信息。".format("、".join(missing))
+
+    uid = uid_raw.strip().strip("`'\"“”‘’")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]{2,64}", uid):
+        return None, "房间信息格式错误：房主 UID“{}”无效，请让房主重新复制房间信息。".format(uid_raw)
+    try:
+        port = int(port_raw)
+    except Exception:
+        port = 0
+    if not (1 <= port <= 65535):
+        return None, "房间信息格式错误：房间端口 {} 不在 1-65535 范围内。".format(port_raw)
+    return {"uid": uid, "port": port}, ""
+
+
 def is_port_free(port: int) -> bool:
     """本机端口是否空闲（只检查本机占用，可用于判断本地代理端口能不能用）"""
     s = socket.socket()
@@ -999,6 +1066,7 @@ class MCApp:
             self.mode = "host"
         # V4.5："" 表示尚未由用户主动选择（仅保留默认操作模式，不显示蓝色选中态）
         self._mode_selected = ""
+        self._paste_room_busy = False
         self._closing = False
         self._last_norm = None
         self._last_text = None
@@ -1267,7 +1335,9 @@ class MCApp:
         self.uid_text.expand = True
         uid_row = ft.Row(
             [self.uid_text,
-             UIK.primary_button(T("btn_copy_uid"), ft.Icons.CONTENT_COPY, self._copy_uid),
+             UIK.primary_button(T("btn_copy_room_info") or "一键复制房间信息", ft.Icons.CONTENT_COPY,
+                                self._copy_room_info, height=32),
+             UIK.secondary_button(T("btn_copy_uid"), ft.Icons.CONTENT_COPY, self._copy_uid),
              UIK.secondary_button(T("btn_regen_uid"), ft.Icons.REFRESH, self._regen_uid)],
             spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
@@ -1294,8 +1364,16 @@ class MCApp:
         self.addr_text = UIK.hero_field("127.0.0.1:{}".format(self.guest_local_port.value),
                                         expand=True, size=18)
         self.addr_text.expand = True
+        self.btn_paste_room_info = UIK.primary_button(
+            T("btn_paste_room_info") or "一键粘贴房间信息", ft.Icons.CONTENT_PASTE,
+            self._paste_room_info, height=32)
+        self.guest_uid.expand = True
+        guest_uid_row = ft.Row(
+            [self.guest_uid, self.btn_paste_room_info],
+            spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
         guest_row1 = ft.Row(
-            [UIK.field_box(Tlabel("guest_uid_label") or "房主 UID", self.guest_uid, expand=True),
+            [UIK.field_box(Tlabel("guest_uid_label") or "房主 UID", guest_uid_row, expand=True),
              ft.Container(width=160, content=UIK.field_box(
                  Tlabel("guest_port_label") or "房间端口", self.guest_host_port)),
              ft.Container(width=252, content=UIK.field_box(
@@ -2427,25 +2505,137 @@ class MCApp:
     def _copy_addr(self, e=None) -> None:
         self._copy(self.addr_text.value)
 
+    def _write_clipboard(self, text: str) -> bool:
+        text = (text or "").strip()
+        if not text:
+            return False
+        try:
+            self.page.set_clipboard(text)
+            return True
+        except Exception:
+            pass
+        try:
+            r = subprocess.run(["clip"], input=text.encode("utf-8"),
+                               creationflags=CREATE_NO_WINDOW, check=False)
+            return r.returncode == 0
+        except Exception:
+            return False
+
+    def _copy_room_info(self, e=None) -> None:
+        uid = (self.uid or "").strip()
+        port = self._int(self.host_port.value, 1, 65535)
+        if not uid:
+            self._toast("没有可复制的 UID，请先换一个")
+            return
+        if not port:
+            self._toast("游戏端口填写有误（1-65535），无法复制房间信息")
+            return
+        if not self._write_clipboard(build_room_info(uid, port)):
+            self._toast("复制失败，请手动复制房主 UID 和房间端口")
+            return
+        msg = "已复制房间信息：房主 UID {}，房间端口 {}。发给好友即可一键粘贴。".format(uid, port)
+        if not self.running:
+            msg += "（启动联机后好友才能连入）"
+        elif not self.online:
+            msg += "（正在启动，稍等在线后再让好友连接）"
+        self._toast(msg)
+
     def _copy(self, text: str) -> None:
         text = (text or "").strip()
         if not text:
             self._toast("没有可复制的内容")
             return
-        ok = False
-        try:
-            self.page.set_clipboard(text)
-            ok = True
-        except Exception:
-            ok = False
-        if not ok:
-            try:
-                subprocess.run(["clip"], input=text.encode("utf-8"),
-                               creationflags=CREATE_NO_WINDOW, check=False)
-                ok = True
-            except Exception:
-                ok = False
+        ok = self._write_clipboard(text)
         self._toast("已复制：{}".format(text) if ok else "复制失败，请手动选中文本")
+
+    def _paste_room_info(self, e=None) -> None:
+        if self.mode != "guest":
+            return
+        if self.running:
+            self._toast("请先停止当前联机，再粘贴房间信息")
+            return
+        if self._paste_room_busy:
+            return
+        if mod_align is None or not callable(getattr(mod_align, "_read_windows_clipboard_text", None)):
+            self._toast("当前环境无法读取剪贴板，请手动填写房主 UID 和房间端口")
+            return
+        self._paste_room_busy = True
+        try:
+            self.btn_paste_room_info.disabled = True
+            self._toast("正在读取剪贴板…")
+            self.page.update()
+        except Exception:
+            pass
+        try:
+            threading.Thread(target=self._paste_room_worker, daemon=True,
+                             name="mcon-paste-room").start()
+        except Exception as e:
+            self._finish_paste_room_info(None, "无法启动剪贴板读取线程（{}）".format(e))
+
+    def _paste_room_worker(self) -> None:
+        text, err = None, ""
+        try:
+            text, err = mod_align._read_windows_clipboard_text()
+        except Exception as e:
+            err = str(e) or "未知错误"
+        try:
+            self._finish_paste_room_info(text, err)
+        except Exception as e:
+            self._paste_room_busy = False
+            try:
+                self.btn_paste_room_info.disabled = False
+            except Exception:
+                pass
+            try:
+                self._toast("粘贴房间信息失败：{}".format(e))
+                self.page.update()
+            except Exception:
+                pass
+
+    def _finish_paste_room_info(self, raw_text, read_error: str = "") -> None:
+        self._paste_room_busy = False
+        try:
+            self.btn_paste_room_info.disabled = False
+        except Exception:
+            pass
+        if read_error:
+            self._toast("读取剪贴板失败：{}。请确认剪贴板可用后重试，或手动填写房主 UID 和房间端口。".format(read_error))
+            try:
+                self.page.update()
+            except Exception:
+                pass
+            return
+        if self.running:
+            self._toast("请先停止当前联机，再粘贴房间信息")
+            return
+        if self.mode != "guest":
+            self._toast("请先切换到「加入房间」，再粘贴房间信息")
+            return
+        info, err = parse_room_info(raw_text)
+        if err:
+            self._toast(err)
+            try:
+                self.page.update()
+            except Exception:
+                pass
+            return
+        try:
+            uid, port = info["uid"], info["port"]
+            self.guest_uid.value = uid
+            self.guest_host_port.value = str(port)
+            self.guest_local_port.value = str(port)
+            self.addr_text.value = "127.0.0.1:{}".format(port)
+            self.cfg["guest_uid"] = uid
+            self.cfg["guest_host_port"] = port
+            save_settings(self.cfg)
+            self._toast("已粘贴房间信息：房主 UID {}，房间端口 {}，本地代理端口 {}。请检查后点「启动隧道」。".format(
+                uid, port, port))
+        except Exception as e:
+            self._toast("粘贴房间信息失败：{}".format(e))
+        try:
+            self.page.update()
+        except Exception:
+            pass
 
     def _regen_uid(self, e=None) -> None:
         if self.running:

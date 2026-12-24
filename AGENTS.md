@@ -8,7 +8,7 @@
 - 类型：Windows 桌面应用，Python + Flet 0.28.3，PyInstaller 6.22.3 打包为单文件 EXE
 - 仓库：<https://github.com/g2076548110-sudo/mconvexl>（Public，主分支 `MConVexl`）
 - 本地源码目录：`D:\mcjava联机测试\MCONsubfile`
-- 当前版本：以 `main.py` 中 `APP_VERSION` 为准（当前工作副本为 `v4.16`）
+- 当前版本：以 `main.py` 中 `APP_VERSION` 为准（当前工作副本为 `v4.17`）
 - 运行数据目录：`%LOCALAPPDATA%\MCOn-line\`
   - 设置：`mc_gui_settings.json`
   - Mod 同步/配置备份：`mod_sync_backups\`
@@ -19,8 +19,9 @@
 1. 游戏联机连接：基于 OpenP2P 的 UID + 端口隧道，当前内置《我的世界》Java 版联机教程。
 2. 《RimWorld》Mod 同步：双方扫描、交换清单、按目标方生成方案、并行/断点续传文件同步、自动写 `ModsConfig.xml` 与加载顺序、备份回滚和最终验证。
 3. 《RimWorld》Mod 对齐与检查：扫描对比、差异详情、Mod 清单、TXT/HTML 报告、重复 PackageId 自动整理。
-4. 对齐房间一键复制/粘贴房间信息；官方 DLC 差异仅作中性提示。
-5. 三套主题风格（玻璃质感 / 极简白 / 青石 Slate）× 浅色/深色模式；设置页显示软件版本。
+4. 联机中心一键复制/粘贴房间信息（房主 UID + 房间端口，本地代理端口自动跟随）。
+5. 对齐房间一键复制/粘贴对齐房间信息；官方 DLC 差异仅作中性提示。
+6. 三套主题风格（玻璃质感 / 极简白 / 青石 Slate）× 浅色/深色模式；设置页显示软件版本。
 
 不要宣传或顺手实现尚未完成的其他游戏专用 Mod 同步/对齐功能。
 

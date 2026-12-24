@@ -1,21 +1,21 @@
 {
-  "tag_name": "v4.16",
-  "name": "MCON v4.16",
-  "body": "### v4.16 — 修复切换主题时窗口边缘 / 阴影闪烁\n\n- 修复切换浅色 / 深色（或更换主题风格）时窗口边缘与阴影闪一下的问题：Windows 10 需要窗口尺寸真实变化一像素才会按新的深色属性重画原生标题栏，旧实现用「宽 1px 停顿 40ms 再恢复」来触发，这个中间尺寸会被系统以新尺寸重算边框与阴影，肉眼就是闪烁。\n- 现在改为两次紧邻的 `SetWindowPos`（中间不再等待 40ms，且过渡态不重绘），标题栏刷新仍正常生效，同时保留原有的标题栏配色、窗口状态与位置不变。",
-  "html_url": "https://github.com/g2076548110-sudo/mconvexl/releases/tag/v4.16",
-  "published_at": "2026-12-24T13:48:00Z",
+  "tag_name": "v4.17",
+  "name": "MCON v4.17",
+  "body": "### v4.17 — 联机中心新增一键复制 / 一键粘贴房间信息\n\n- 房主：在「创建房间」点击「一键复制房间信息」，即可把房主 UID 和房间端口一起复制并整段发给好友；原有的单独复制 UID、换 UID 仍然保留。\n- 好友：在「加入房间」点击「一键粘贴房间信息」，自动填入房主 UID 和房间端口，本地代理端口与游戏连接地址同步跟随，核对后直接点「启动隧道」。\n- 剪贴板为空、内容无法识别、格式不对或字段缺失时会提示原因，不会改动已填内容；联机运行期间会阻止粘贴，避免误改正在使用的配置。\n- 同步更新内置《我的世界》联机教程与使用说明。",
+  "html_url": "https://github.com/g2076548110-sudo/mconvexl/releases/tag/v4.17",
+  "published_at": "2026-12-24T14:11:00Z",
   "assets": [
     {
       "name": "MConVexl.exe",
-      "size": 55866598,
-      "digest": "sha256:440c9b180de749096300b6e1f5a3a46f38af0b1dad9dad16097f0c6a997f8357",
-      "browser_download_url": "https://github.com/g2076548110-sudo/mconvexl/releases/download/v4.16/MConVexl.exe"
+      "size": 55871978,
+      "digest": "sha256:22732eb1639b02504fd84ab925ebea875d8532ec096d28d80f02b26fba671ff6",
+      "browser_download_url": "https://github.com/g2076548110-sudo/mconvexl/releases/download/v4.17/MConVexl.exe"
     },
     {
       "name": "MConVexl.exe.sha256",
       "size": 78,
-      "digest": "sha256:d7e100f00cd4d52c05d4cca4ef0fdf7797a6fbe0688a756755dbdcb60a592e74",
-      "browser_download_url": "https://github.com/g2076548110-sudo/mconvexl/releases/download/v4.16/MConVexl.exe.sha256"
+      "digest": "sha256:42df0489348c4c460a7229796817d2f6c0aa2081cb24d5e3a2d91d29a207cfc8",
+      "browser_download_url": "https://github.com/g2076548110-sudo/mconvexl/releases/download/v4.17/MConVexl.exe.sha256"
     }
   ]
 }
