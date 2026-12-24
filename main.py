@@ -9,6 +9,7 @@ MCOn-line (OpenP2P 风格) —— UID + 端口模式，无需虚拟网卡
 """
 
 import atexit
+import hashlib
 import ctypes
 import json
 import os
@@ -42,7 +43,7 @@ except Exception:          # pragma: no cover
     tutorial_ui = None
 
 APP_TITLE = "MCOn-line"
-APP_VERSION = "v4.12"
+APP_VERSION = "v4.13"
 
 # 公共 openp2p 令牌（普通玩家无需注册账号）
 DEFAULT_TOKEN = "11602319472897248650"
@@ -312,17 +313,29 @@ def exe_ready() -> bool:
         return False
 
 
+def _sha256_file(path: str) -> str:
+    """算文件的 SHA256；读不到返回空串。"""
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
 def ensure_openp2p(progress=None) -> str:
-    """保证 openp2p.exe 在程序同目录：已有就直接用；没有就把内置那份释放出来。
+    """保证 openp2p.exe 在程序同目录，并且与本版本随包的那份一致（SHA256 校验）。
 
-    全程不联网——openp2p.exe 本来就在本工具里，只是第一次运行时落到同目录，
-    方便你看到它、替换它（也可以手动换版本）。
+    旧版工具首次运行会在同目录释放过官方 openp2p.exe；升级到新版本后必须把它换成
+    随包的新版本（否则随版本带来的加速与修复不会生效）。找不到或内容不同就释放/替换；
+    同目录不可写或被占用时退回到运行目录的副本。全程不联网。
     """
-    if exe_ready():
-        return exe_path()
-
     src = asset_path("openp2p.exe")
     if not os.path.exists(src):
+        if exe_ready():
+            return exe_path()
         raise FileNotFoundError("内置的 openp2p.exe 缺失，请重新获取本工具")
     with open(src, "rb") as f:
         data = f.read()
@@ -330,24 +343,54 @@ def ensure_openp2p(progress=None) -> str:
         raise FileNotFoundError("内置的 openp2p.exe 不完整（{} 字节）".format(len(data)))
 
     target = exe_path()
+    if os.path.abspath(src) == os.path.abspath(target) and exe_ready():
+        # 源码运行：内置文件就是同目录那个 openp2p.exe，不用碰它
+        return target
+    if exe_ready() and hashlib.sha256(data).hexdigest() == _sha256_file(target):
+        return target
+
     part = target + ".part"
     try:
         with open(part, "wb") as f:
             f.write(data)
         os.replace(part, target)
     except OSError:
-        # 同目录不可写（例如放在 Program Files），退回到运行目录
+        # 同目录不可写（例如放在 Program Files）或旧 openp2p.exe 正在运行被占用
         try:
             if os.path.exists(part):
                 os.remove(part)
         except OSError:
             pass
-        target = os.path.join(runtime_dir(), "openp2p.exe")
-        with open(target, "wb") as f:
-            f.write(data)
+        runtime = os.path.join(runtime_dir(), "openp2p.exe")
+        try:
+            with open(runtime, "wb") as f:
+                f.write(data)
+            target = runtime
+        except OSError:
+            if exe_ready():
+                return exe_path()
+            raise
     if progress:
         progress(100)
     return target
+
+
+def openp2p_matches_bundle() -> bool:
+    """同目录的 openp2p.exe 是否就是本版本随包的那份（SHA256 一致）。"""
+    src = asset_path("openp2p.exe")
+    target = exe_path()
+    if os.path.abspath(src) == os.path.abspath(target):
+        return exe_ready()
+    if not exe_ready():
+        return False
+    try:
+        with open(src, "rb") as f:
+            data = f.read()
+    except OSError:
+        return False
+    if len(data) < MIN_EXE_SIZE:
+        return False
+    return hashlib.sha256(data).hexdigest() == _sha256_file(target)
 
 
 def settings_path() -> str:
@@ -685,7 +728,7 @@ class MCApp:
         threading.Thread(target=self._pump_logs, daemon=True).start()
         if not self._share_user_set:
             threading.Thread(target=self._detect_share, daemon=True).start()
-        if not self.engine_ready:
+        if not self.engine_ready or not openp2p_matches_bundle():
             threading.Thread(target=self._prepare_engine, daemon=True).start()
         atexit.register(self.shutdown)
 
@@ -1766,17 +1809,12 @@ class MCApp:
 
     # ---------- 首次使用：把内置的 openp2p 释放到同目录 ----------
     def _prepare_engine(self) -> None:
-        """同目录没有 openp2p.exe 时，把程序里自带的那份释放出来（不联网）"""
-        if self._downloading or self.engine_ready:
+        """把随包自带的 openp2p.exe 释放/更新到同目录（不联网，SHA256 校验版本）"""
+        if self._downloading:
             return
         self._downloading = True
         try:
-            if exe_ready():
-                self.engine_ready = True
-                self._enqueue("[gui] 已找到 openp2p.exe：{}".format(exe_path()))
-                return
             self.status("正在准备 openp2p.exe…", C["orange"])
-            self._enqueue("[gui] 同目录没有 openp2p.exe，正在释放内置副本…")
             path = ensure_openp2p(progress=self._download_progress)
             self.engine_ready = True
             self._enqueue("[gui] openp2p 已就绪：{}".format(path))
