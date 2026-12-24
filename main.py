@@ -42,7 +42,7 @@ except Exception:          # pragma: no cover
     tutorial_ui = None
 
 APP_TITLE = "MCOn-line"
-APP_VERSION = "v4.7"
+APP_VERSION = "v4.10"
 
 # 公共 openp2p 令牌（普通玩家无需注册账号）
 DEFAULT_TOKEN = "11602319472897248650"
@@ -488,6 +488,19 @@ def suggest_usable_port(preferred: int = 25566) -> int:
     for p in range(preferred, min(preferred + 400, 65535)):
         if not in_reserved_range(p) and is_port_free(p):
             return p
+    return 0
+
+
+def pick_usable_local_port(preferred: int) -> int:
+    """玩家端本地代理端口：优先沿用 preferred；不可用时向后（再回绕到低端口）
+    找一个本机空闲且不在 Windows 保留段内的端口，找不到返回 0。"""
+    preferred = max(1, min(65535, int(preferred or 0)))
+    if not in_reserved_range(preferred) and is_port_free(preferred):
+        return preferred
+    for start, end in ((preferred + 1, 65535), (1024, preferred - 1)):
+        for p in range(start, end + 1):
+            if not in_reserved_range(p) and is_port_free(p):
+                return p
     return 0
 
 
@@ -1801,6 +1814,7 @@ class MCApp:
             self._toast("共享带宽填写有误（0-1000 Mbps）")
             return
 
+        port_note = ""
         if self.mode == "host":
             p = self._int(self.host_port.value, 1, 65535)
             if not p:
@@ -1825,18 +1839,18 @@ class MCApp:
             if not hp:
                 self._toast("房主端口填写有误（1-65535）")
                 return
-            # 本地代理端口固定等于房主端口（界面上只读，不给手输）
-            lp = hp
+            # 本地代理端口优先沿用房主端口（两台机器可以同号）；若本机被占用或落在保留段，
+            # 自动换一个本机可用的空闲端口并刷新界面地址，不再要求房主改端口。
+            lp = pick_usable_local_port(hp)
+            if not lp:
+                self._toast("本机找不到可用的本地代理端口，请先关闭占用端口的程序后重试")
+                return
             self.guest_local_port.value = str(lp)
-            # 只检查本机占用，不要求和房主端口不同（两台机器可以同号）
-            if in_reserved_range(lp):
-                alt = suggest_usable_port(25566)
-                self._toast("本地端口 {} 落在 Windows 保留段（Hyper-V/WSL/Docker），"
-                            "监听会失败。请让房主换个端口，例如 {}".format(lp, alt or 25566))
-                return
-            if not is_port_free(lp):
-                self._toast("本机 {} 端口已被占用，先关掉占用它的程序再启动".format(lp))
-                return
+            if lp != hp:
+                why = ("落在 Windows 保留段（Hyper-V/WSL/Docker）"
+                       if in_reserved_range(hp) else "已被占用")
+                port_note = "[gui] 本地端口 {} {}，已自动改用 {}（游戏里仍连 127.0.0.1:{}）".format(
+                    hp, why, lp, lp)
             self.cfg["guest_uid"] = uid
             self.cfg["guest_host_port"] = hp
             self.cfg["guest_local_port"] = lp
@@ -1857,6 +1871,8 @@ class MCApp:
 
         self._clear_log()
         self.log_empty.visible = False
+        if port_note:
+            self.add_log(port_note, color=C["orange"])
         self.add_log("[gui] 启动参数：" + " ".join(args), color=C["text3"])
         try:
             self.engine.start(args)
@@ -1942,8 +1958,13 @@ class MCApp:
             if p is None or p.poll() is not None:
                 self._restart_tunnel("openp2p 进程已退出")
                 continue
+            now = time.time()
+            # 稳定在线 60 秒后清零自动恢复计数：长局中偶发抖动不会耗尽 5 次上限
+            if (self.online and self._online_at > 0
+                    and now - self._online_at >= 60 and self._retry):
+                self._retry = 0
+                self.add_log("[gui] 隧道已稳定在线 60 秒，自动恢复计数已重置", color=C["text3"])
             if self.mode == "guest" and self.online:
-                now = time.time()
                 # 就绪 20 秒后再开始探活，避免把启动期的正常延迟当成故障
                 if now - self._online_at > 20 and now - self._last_probe > 60:
                     self._last_probe = now
@@ -1981,6 +2002,7 @@ class MCApp:
         self.add_log("[gui] {}，自动重启隧道（第 {} 次）".format(reason, self._retry), color=C["orange"])
         self.status("连接中断，正在自动恢复…", C["orange"])
         self.online = False
+        self._online_at = 0.0
         self._probe_fail = 0
         self._set_link("", 0)
         try:
@@ -2084,6 +2106,7 @@ class MCApp:
             self.cfg["uid"] = node
             save_settings(self.cfg)
             self.online = True
+            self._online_at = time.time()
             self.status("在线 · UID {}（可发给好友了）".format(node), C["primary"])
             return
 

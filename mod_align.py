@@ -46,7 +46,11 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 # OpenP2P 子进程真实就绪信号（与 main.py 联机模式解析的日志格式一致）
 LOGIN_RE = re.compile(r"login ok\.\s*user=[^,]*,\s*node=([A-Za-z0-9_\-]+)")
 LISTEN_RE = re.compile(r"LISTEN ON PORT tcp:(\d+) START")
-TUNNEL_LOGIN_TIMEOUT = 20.0
+# 分两段计时：① start → login ok（登录）；② 加入方 login ok → 本地代理 LISTEN ON（建连）。
+# OpenP2P 在部分网络只是登录就要 15～20 秒，如果两段共用一个 20 秒总超时，
+# 登录刚完成就已到期，加入方永远等不到 LISTEN ON（表现为“本地代理超时”）。
+TUNNEL_LOGIN_TIMEOUT = 30.0
+TUNNEL_CONNECT_TIMEOUT = 30.0
 # 单次握手尝试的超时上限：本地 OpenP2P 代理可能提前接受 TCP，握手等待过久会拖慢打洞；
 # 早失败、早重试，总连接超时仍由外层 timeout 控制。
 HANDSHAKE_ATTEMPT_TIMEOUT = 8.0
@@ -2748,6 +2752,7 @@ class ModTunnel:
         self.listen_port = None
         self.connection_type = "unknown"
         self.exit_code = None
+        self.wait_phase = "login"
         self._lines = []
 
     @property
@@ -2775,6 +2780,7 @@ class ModTunnel:
         self.listen_port = None
         self.connection_type = "unknown"
         self.exit_code = None
+        self.wait_phase = "login"
         with self._lines_lock:
             self._lines = []
 
@@ -2886,7 +2892,13 @@ class ModTunnel:
 
     def wait_ready(self, role: str = "host", timeout: float = TUNNEL_LOGIN_TIMEOUT,
                    cancel=None) -> bool:
-        """等待 OpenP2P 真实就绪：房主等 login ok，加入方等本地代理 LISTEN ON。"""
+        """等待 OpenP2P 真实就绪：房主等 login ok，加入方等本地代理 LISTEN ON。
+
+        两段分别计时：① start → login ok（timeout 秒）；② 加入方 login ok → LISTEN ON
+        （TUNNEL_CONNECT_TIMEOUT 秒）。部分网络仅登录就要 15～20 秒，旧的 20 秒总超时
+        会在登录刚完成时到期，加入方永远等不到本地代理就绪。
+        """
+        self.wait_phase = "login"
         target = self._listen_evt if role == "guest" else self._login_evt
         deadline = time.time() + max(0.05, float(timeout))
         while True:
@@ -2894,6 +2906,10 @@ class ModTunnel:
                 return False
             if target.is_set():
                 return True
+            if role == "guest" and self.wait_phase == "login" and self._login_evt.is_set():
+                # 登录成功后才开始打洞/中继：建连另给一段独立的时间，不占用登录预算
+                self.wait_phase = "connect"
+                deadline = time.time() + max(0.05, float(TUNNEL_CONNECT_TIMEOUT))
             if not self.running or self._eof_evt.is_set():
                 tail = self.last_logs()
                 raise IOError("OpenP2P 进程已退出（返回码 {}）{}".format(
@@ -3488,7 +3504,16 @@ class ModAlignModule:
                 tail = self._tunnel.last_logs() or ""
             except Exception:
                 pass
-            msg = "OpenP2P {}超时（{:.0f} 秒未收到就绪信号）".format(label, float(timeout))
+            phase = str(getattr(self._tunnel, "wait_phase", "login") or "login")
+            if role == "guest" and phase == "connect":
+                msg = "OpenP2P 加入方本地代理超时（已登录，但 {:.0f} 秒内未收到 LISTEN 就绪信号；与房主的隧道未建立）".format(
+                    float(TUNNEL_CONNECT_TIMEOUT))
+            else:
+                msg = "OpenP2P {}登录超时（{:.0f} 秒内未收到 login ok）".format(
+                    "房主" if role == "host" else "加入方", float(timeout))
+            low_tail = tail.lower()
+            if "peer offline" in low_tail or "node offline" in low_tail:
+                msg += "；OpenP2P 报告对端节点离线（peer offline）"
             if tail:
                 msg += "；OpenP2P 输出：" + tail.replace("\n", " | ")[:260]
             self.log(msg)
@@ -7685,21 +7710,48 @@ class ModAlignModule:
             busy = bool(self._busy and self._task_kind == "sync")
         if not busy or self.sync_plan is None:
             return
-        if self._sync_confirm_evt.is_set():
+        if self._sync_confirm_evt.is_set() or getattr(self, "_sync_confirm_checking", False):
             return
-        self._sync_confirm_evt.set()
-        self.sync_cur_text.value = "你已确认；等待对方确认…"
-        self._stage_detail(title="阶段 4 · 等待双方确认",
-                           info="你已确认同步计划；对方点击「确认并开始同步」后才会开始传输与写入。",
-                           action="任一方停止或拒绝都会取消本次同步，不写入任何文件",
-                           indeterminate=True, pct_text="等待对方确认…", update=False)
-        self._refresh_action_state()
-        self._refresh_wizard()
-        self.log("已确认同步计划，等待对方确认")
+        self._sync_confirm_checking = True
+        self.sync_cur_text.value = "正在确认：先检查 RimWorld 是否已完全退出…"
         try:
             self.page.update()
         except Exception:
             pass
+        threading.Thread(target=self._confirm_sync_after_game_exit, daemon=True).start()
+
+    def _confirm_sync_after_game_exit(self) -> None:
+        """确认对齐前先确保 RimWorld 已完全退出，成功后才把确认信号发给对方。"""
+        try:
+            ok_exit = self._auto_exit_game_for_align()
+            with self._task_lock:
+                still_task = bool(self._busy and self._task_kind == "sync")
+            if self._cancel_evt.is_set() or self._closing or not still_task:
+                return
+            if not ok_exit:
+                self.sync_cur_text.value = "无法自动退出 RimWorld，请手动完全关闭游戏后重试"
+                try:
+                    self.page.update()
+                except Exception:
+                    pass
+                return
+            if self._sync_confirm_evt.is_set():
+                return
+            self._sync_confirm_evt.set()
+            self.sync_cur_text.value = "你已确认；等待对方确认…"
+            self._stage_detail(title="阶段 4 · 等待双方确认",
+                               info="你已确认同步计划；对方点击「确认并开始同步」后才会开始传输与写入。",
+                               action="任一方停止或拒绝都会取消本次同步，不写入任何文件",
+                               indeterminate=True, pct_text="等待对方确认…", update=False)
+            self._refresh_action_state()
+            self._refresh_wizard()
+            self.log("已确认同步计划，等待对方确认")
+            try:
+                self.page.update()
+            except Exception:
+                pass
+        finally:
+            self._sync_confirm_checking = False
 
     def _sync_rescan(self, cancel, fresh_dirs):
         """同步写入后重新扫描（对刚写入的目录跳过缓存，确保验证的是磁盘上的真实文件）"""
@@ -7754,11 +7806,63 @@ class ModAlignModule:
         sc.save_cache()
         return man
 
+    def _auto_exit_game_for_align(self) -> bool:
+        """Mod 对齐（同步）前确保 RimWorld 已完全退出：检测到运行就自动关闭并提示。
+
+        返回 True 表示当前可以确认游戏没有占用（本来没开或已自动退出）；
+        False 表示自动退出失败，调用方应中止/阻止对齐。
+        """
+        try:
+            import mod_config as MC
+        except Exception:
+            return True
+        try:
+            if not MC.is_game_running():
+                return True
+        except Exception:
+            return True
+        try:
+            self._status("检测到 RimWorld 正在运行，正在自动退出游戏…", self.C["orange"])
+            self.log("检测到 RimWorld 正在运行，先自动完全退出游戏，再进行 Mod 对齐…")
+            self._stage_detail(title="对齐前准备 · 自动退出游戏",
+                               info="检测到 RimWorld 正在运行，正在自动关闭，避免游戏占用或改写 Mod 文件…",
+                               action="退出完成后将自动继续对齐",
+                               indeterminate=True, pct_text="正在退出 RimWorld…", update=False)
+            self.page.update()
+        except Exception:
+            pass
+        try:
+            res = MC.close_game(log=self.log)
+        except Exception as e:
+            res = {"closed": False, "still_running": True, "error": str(e)}
+        if res.get("closed") and not res.get("still_running"):
+            try:
+                self.log("RimWorld 已完全退出，继续 Mod 对齐")
+                self._status("RimWorld 已自动退出，继续 Mod 对齐…", self.C["orange"])
+                self._toast("检测到 RimWorld 正在运行，已自动完全退出游戏，继续 Mod 对齐")
+                self.page.update()
+            except Exception:
+                pass
+            return True
+        msg = res.get("error") or "自动退出 RimWorld 失败，请手动完全关闭游戏后重试"
+        try:
+            self.log(msg)
+            self._status("无法自动退出游戏", self.C["red"])
+            self._toast(msg)
+            self.page.update()
+        except Exception:
+            pass
+        return False
+
     def _sync_worker(self) -> None:
         try:
             import mod_sync as MS   # 延迟导入：mod_sync 依赖 mod_align 的扫描/协议/比对内核
             _check_cancel(self._cancel_evt)
             self._sync_reject_evt.clear()
+            # 对齐会改写 Mod 文件与 ModsConfig.xml：先把正在运行的 RimWorld 自动完全退出并提示
+            if not self._auto_exit_game_for_align():
+                raise RuntimeError("自动退出 RimWorld 失败，请手动完全关闭游戏后重试")
+            _check_cancel(self._cancel_evt)
             self._scan_run()
             _check_cancel(self._cancel_evt)
             self._style_stage("exchange", "running", "准备中…")
@@ -7798,19 +7902,28 @@ class ModAlignModule:
                 self._ui_last_activity = time.time()
                 if reuse:
                     t_reuse0 = time.time()
-                    if not self._tunnel_process_alive("host"):
-                        self._wait_tunnel_ready("host")
-                    tunnel_ready_s = round(max(0.0, time.time() - t_reuse0), 3)
-                    self._tunnel_live_sig = ("host", str(self.uid or "").strip(), int(port), pair)
-                    self._status("复用已建立的对齐隧道…", C["orange"])
-                    self._stage_detail(title="阶段 2 · 交换双方完整清单",
-                                       info="已复用对比阶段建立的 OpenP2P 隧道，跳过第二次打洞，等待好友接入…",
-                                       action="等待好友点击「开始同步」并通过同一隧道连入",
-                                       indeterminate=True, pct_text="复用已建立隧道…",
-                                       update=True)
-                    self.log("复用对比阶段已建立的 OpenP2P 隧道（PID {}），跳过第二次打洞".format(
-                        self._tunnel_pid() or "-"))
-                else:
+                    try:
+                        if not self._tunnel_process_alive("host"):
+                            self._wait_tunnel_ready("host")
+                    except Exception:
+                        # 复用的隧道可能活着但卡在未就绪：停掉并重建一次，避免直接判定同步失败
+                        if self._cancel_evt.is_set() or self._closing:
+                            raise
+                        self.log("复用的 OpenP2P 隧道未就绪（已退出或超时），停止后重新启动隧道…")
+                        self._stop_tunnel("复用隧道未就绪，重建")
+                        reuse = False
+                    if reuse:
+                        tunnel_ready_s = round(max(0.0, time.time() - t_reuse0), 3)
+                        self._tunnel_live_sig = ("host", str(self.uid or "").strip(), int(port), pair)
+                        self._status("复用已建立的对齐隧道…", C["orange"])
+                        self._stage_detail(title="阶段 2 · 交换双方完整清单",
+                                           info="已复用对比阶段建立的 OpenP2P 隧道，跳过第二次打洞，等待好友接入…",
+                                           action="等待好友点击「开始同步」并通过同一隧道连入",
+                                           indeterminate=True, pct_text="复用已建立隧道…",
+                                           update=True)
+                        self.log("复用对比阶段已建立的 OpenP2P 隧道（PID {}），跳过第二次打洞".format(
+                            self._tunnel_pid() or "-"))
+                if not reuse:
                     args = ["-newconfig", "-token", self._token, "-node", self.uid,
                             "-srcport", str(port), "-sharebandwidth", "8"]
                     pp = self._pick_free_port()
@@ -7892,19 +8005,27 @@ class ModAlignModule:
                 self._ui_last_activity = time.time()
                 if reuse:
                     t_reuse0 = time.time()
-                    if not self._tunnel_process_alive("guest"):
-                        self._wait_tunnel_ready("guest")
-                    tunnel_ready_s = round(max(0.0, time.time() - t_reuse0), 3)
-                    self._tunnel_live_sig = ("guest", uid, int(hp), int(lp), pair)
-                    self._status("复用已建立的对齐隧道…", C["orange"])
-                    self._stage_detail(title="阶段 2 · 交换双方完整清单",
-                                       info="已复用对比阶段建立的 OpenP2P 隧道（本机代理端口 {}），跳过第二次打洞…".format(lp),
-                                       action="等待房主点击「开始同步」后通过同一隧道连接",
-                                       indeterminate=True, pct_text="复用已建立隧道…",
-                                       update=True)
-                    self.log("复用对比阶段已建立的 OpenP2P 隧道（PID {}，代理端口 {}），跳过第二次打洞".format(
-                        self._tunnel_pid() or "-", lp))
-                else:
+                    try:
+                        if not self._tunnel_process_alive("guest"):
+                            self._wait_tunnel_ready("guest")
+                    except Exception:
+                        if self._cancel_evt.is_set() or self._closing:
+                            raise
+                        self.log("复用的 OpenP2P 隧道未就绪（已退出或超时），停止后重新启动隧道…")
+                        self._stop_tunnel("复用隧道未就绪，重建")
+                        reuse = False
+                    if reuse:
+                        tunnel_ready_s = round(max(0.0, time.time() - t_reuse0), 3)
+                        self._tunnel_live_sig = ("guest", uid, int(hp), int(lp), pair)
+                        self._status("复用已建立的对齐隧道…", C["orange"])
+                        self._stage_detail(title="阶段 2 · 交换双方完整清单",
+                                           info="已复用对比阶段建立的 OpenP2P 隧道（本机代理端口 {}），跳过第二次打洞…".format(lp),
+                                           action="等待房主点击「开始同步」后通过同一隧道连接",
+                                           indeterminate=True, pct_text="复用已建立隧道…",
+                                           update=True)
+                        self.log("复用对比阶段已建立的 OpenP2P 隧道（PID {}，代理端口 {}），跳过第二次打洞".format(
+                            self._tunnel_pid() or "-", lp))
+                if not reuse:
                     args = ["-newconfig", "-token", self._token, "-node", self._gen_uid(),
                             "-peernode", uid, "-dstport", str(hp), "-srcport", str(lp),
                             "-sharebandwidth", "8"]
@@ -8914,8 +9035,16 @@ class ModAlignModule:
                 self.log("对比已停止：{}".format(e))
             else:
                 friendly = self._friendly_reason(msg)
-                self._wait_override = "连接失败：{}。请检查配对码、UID、端口和防火墙后重试。".format(
-                    (msg[:180] if len(msg) <= 60 else friendly + "（" + msg[:100] + "）"))
+                if "openp2p" in msg.lower() or "隧道" in msg or "本地代理" in msg:
+                    # 登录/建连超时与配对码、端口、防火墙无关：给出准确的排查方向，
+                    # 并保留较完整的 OpenP2P 输出（原来只留 100 字，会截掉关键状态行）。
+                    hint = "请确认房主端已点击连接并保持在线、加入方填写的 UID 是房主当前 UID，稍等几秒后可重试（配对码在隧道建立后才会校验）。"
+                    detail = msg[:240] + ("…" if len(msg) > 240 else "")
+                else:
+                    hint = "请检查配对码、UID、端口和防火墙后重试。"
+                    detail = msg[:100]
+                self._wait_override = "连接失败：{}。{}".format(
+                    (msg[:180] if len(msg) <= 60 else friendly + "（" + detail + "）"), hint)
                 self._status("连接失败", self.C["red"])
                 self.log("OpenP2P 隧道状态：PID={} running={} exit_code={}".format(
                     self._tunnel_pid() or "-",
@@ -9046,10 +9175,11 @@ class ModAlignModule:
         try:
             self._wait_tunnel_ready("host")
         except Exception:
-            if (reuse and not bool(getattr(self._tunnel, "running", False))
-                    and not self._cancel_evt.is_set() and not self._closing):
-                self.log("预热的 OpenP2P 隧道已退出，重新启动隧道…")
-                self._stop_tunnel("预热隧道不可用")
+            # 复用的预热进程无论已退出还是活着但卡在未就绪，都只重建一次；
+            # 不再要求“进程已退出”，避免假死的预热隧道把本次连接直接拖死。
+            if reuse and not self._cancel_evt.is_set() and not self._closing:
+                self.log("预热的 OpenP2P 隧道未就绪（已退出或超时），重新启动隧道…")
+                self._stop_tunnel("预热隧道未就绪，重建")
                 _check_cancel(self._cancel_evt)
                 self._start_tunnel_args(args)
                 self._wait_tunnel_ready("host")
@@ -9149,10 +9279,10 @@ class ModAlignModule:
         try:
             self._wait_tunnel_ready("guest")
         except Exception:
-            if (reuse and not bool(getattr(self._tunnel, "running", False))
-                    and not self._cancel_evt.is_set() and not self._closing):
-                self.log("预热的 OpenP2P 隧道已退出，重新启动隧道…")
-                self._stop_tunnel("预热隧道不可用")
+            # 同房主流程：预热进程活着但未就绪同样只重建一次，避免卡死连接。
+            if reuse and not self._cancel_evt.is_set() and not self._closing:
+                self.log("预热的 OpenP2P 隧道未就绪（已退出或超时），重新启动隧道…")
+                self._stop_tunnel("预热隧道未就绪，重建")
                 _check_cancel(self._cancel_evt)
                 self._start_tunnel_args(args)
                 self._wait_tunnel_ready("guest")
@@ -10190,6 +10320,12 @@ class ModAlignModule:
             return "权限不足"
         if "依赖" in s:
             return "依赖缺失"
+        if "openp2p" in low or "隧道" in s or "本地代理" in s:
+            if "peer offline" in low or "节点离线" in s or "不在线" in s:
+                return "房主不在线（UID 未连接 OpenP2P）"
+            if "已登录" in s:
+                return "OpenP2P 已登录，但与房主的隧道未建立"
+            return "OpenP2P 未登录成功"
         if "传输" in s or "连接" in s or "超时" in s or "断开" in s or "发送失败" in s or "接收" in s:
             return "文件传输失败"
         if "安装" in s or "写入" in s or "复制" in s or "替换" in s:

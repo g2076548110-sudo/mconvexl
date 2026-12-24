@@ -379,6 +379,82 @@ def is_game_running(paths=None):
         return False
 
 
+GAME_IMAGE_NAMES = ("RimWorldWin64.exe", "RimWorld.exe")
+
+
+def close_game(graceful_timeout=2.5, force_timeout=5.0, log=None):
+    """自动完全退出 RimWorld：先尝试正常关闭，超时未退出再强制结束进程树并确认。
+
+    返回 {"was_running": bool, "closed": bool, "still_running": bool, "error": str}；
+    closed=True 表示当前可以确认游戏已完全退出（含本来就没运行的情况）。
+    """
+    logf = log or (lambda s: None)
+    res = {"was_running": False, "closed": True, "still_running": False, "error": ""}
+    try:
+        if not is_game_running():
+            return res
+    except Exception:
+        return res
+    res["was_running"] = True
+    res["closed"] = False
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+    def _taskkill(force: bool) -> None:
+        for name in GAME_IMAGE_NAMES:
+            cmd = ["taskkill"]
+            if force:
+                cmd.append("/F")
+            cmd += ["/T", "/IM", name]
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=6,
+                                   creationflags=creation, check=False)
+                if force and getattr(r, "returncode", 0) not in (0, 128):
+                    logf("[mod-config] 强制结束 {} 返回码 {}".format(name, r.returncode))
+            except Exception as e:
+                logf("[mod-config] 结束 {} 失败：{}".format(name, e))
+
+    def _wait_gone(timeout: float) -> bool:
+        deadline = time.time() + max(0.0, float(timeout))
+        while True:
+            try:
+                if not is_game_running():
+                    return True
+            except Exception:
+                return True
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.3)
+
+    if os.name != "nt":
+        # 非 Windows 平台仅做尽力而为（本项目主要运行在 Windows）
+        try:
+            subprocess.run(["pkill", "-f", "RimWorld"], capture_output=True,
+                           timeout=3, check=False)
+        except Exception:
+            pass
+        if _wait_gone(float(graceful_timeout) + float(force_timeout)):
+            res["closed"] = True
+            return res
+        res["still_running"] = True
+        res["error"] = "自动退出 RimWorld 失败，请手动完全关闭游戏后重试"
+        return res
+
+    # 1) 先请求正常关闭，给游戏自行退出的机会
+    _taskkill(False)
+    if _wait_gone(graceful_timeout):
+        res["closed"] = True
+        return res
+    # 2) 仍未退出：强制结束整个进程树，并确认进程真的消失
+    logf("[mod-config] RimWorld 正常关闭超时，强制结束游戏进程")
+    _taskkill(True)
+    if _wait_gone(force_timeout):
+        res["closed"] = True
+        return res
+    res["still_running"] = True
+    res["error"] = "自动退出 RimWorld 失败，请手动完全关闭游戏后重试"
+    return res
+
+
 def apply_modsconfig(path, new_order, runtime_root, backup_root,
                      backup_ts="", cancel=None, original_info=None,
                      game_running=None, log=None, paths=None):
