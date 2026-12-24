@@ -6,7 +6,7 @@
 
 - 项目名：**MCON（MCOn-line）**
 - 类型：Windows 桌面应用，Python + Flet 0.28.3，PyInstaller 6.22.3 打包为单文件 EXE
-- 仓库：<https://github.com/g2076548110-sudo/mconvexl>（Public，主分支 `main`）
+- 仓库：<https://github.com/g2076548110-sudo/mconvexl>（Public，主分支 `MConVexl`）
 - 本地源码目录：`D:\mcjava联机测试\MCONsubfile`
 - 当前版本：以 `main.py` 中 `APP_VERSION` 为准（当前工作副本为 `v4.11`）
 - 运行数据目录：`%LOCALAPPDATA%\MCOn-line\`
@@ -44,14 +44,14 @@ python -m PyInstaller --noconfirm --clean "D:\mcjava联机测试\MCONsubfile\mai
   --distpath "D:\mcjava联机测试\dist_new" --workpath "D:\mcjava联机测试\build_new"
 
 # 安装到发布目录并更新校验值
-Copy-Item "D:\mcjava联机测试\dist_new\main.exe" "D:\mcjava联机测试\dist\main_new.exe" -Force
-Get-FileHash "D:\mcjava联机测试\dist\main_new.exe" -Algorithm SHA256
+Copy-Item "D:\mcjava联机测试\dist_new\MConVexl.exe" "D:\mcjava联机测试\dist\MConVexl.exe" -Force
+Get-FileHash "D:\mcjava联机测试\dist\MConVexl.exe" -Algorithm SHA256
 # 清理 build_new / dist_new 等临时构建目录
 ```
 
 - Python 环境依赖：`flet==0.28.3`、`flet-desktop==0.28.3`、`pyinstaller==6.22.3`（见 `requirements.txt`）。
 - `一键打包.bat` 是较旧脚本，实际发布以 `main.spec` 的打包结果为准。
-- 最终发布 EXE：`D:\mcjava联机测试\dist\main_new.exe`，校验文件 `main_new.exe.sha256`。
+- 最终发布 EXE：`D:\mcjava联机测试\dist\MConVexl.exe`，校验文件 `MConVexl.exe.sha256`。
 - `dist` 目录只保留最新版 EXE、校验文件以及运行必需的 `config.json`、`openp2p.exe`、`log`；构建完成后清理临时构建目录，不要堆积旧版 EXE。
 - 用户明确要求不运行自动化/回归测试时，只做必要的 `py_compile` 语法检查和 EXE 打包；不生成测试报告、截图包、录屏或验收文档。
 
@@ -112,7 +112,7 @@ Get-FileHash "D:\mcjava联机测试\dist\main_new.exe" -Algorithm SHA256
 - EXE 只放 GitHub Releases，不放进源码仓库；源码仓库只包含源码、资源、文档和必要的 `openp2p.exe`。
 - 不擅自添加开源许可证；不强制覆盖已有远程仓库或已有提交历史。
 - 修改前先看 `git status`；保留用户或其他工具尚未提交的改动，不要执行 `git reset --hard`、`git clean` 或大范围覆盖。
-- 更新 GitHub 时：先检查 `git diff` 与敏感信息，提交必要源码到 `main`，再按版本规则打 tag 并创建 Release，上传 `main.exe` 与 `main.exe.sha256`；验证仓库、Release 和下载链接可用并核对 SHA256。
+- 更新 GitHub 时：先检查 `git diff` 与敏感信息，提交必要源码到 `MConVexl`，再按版本规则打 tag 并创建 Release，上传 `MConVexl.exe` 与 `MConVexl.exe.sha256`；验证仓库、Release 和下载链接可用并核对 SHA256。
 - 当前远程：`https://github.com/g2076548110-sudo/mconvexl.git`。
 
 ## 7. 交付与协作风格

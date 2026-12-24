@@ -45,8 +45,8 @@ MCON（MCOn-line）是一款面向 Windows 的游戏联机辅助工具，当前�
 
 ## 下载与运行
 
-1. 打开本仓库的 **Releases** 页面，下载最新版本的 `main.exe`。
-2. 将 `main.exe` 放到任意可写目录后双击运行。
+1. 打开本仓库的 **Releases** 页面，下载最新版本的 `MConVexl.exe`。
+2. 将 `MConVexl.exe` 放到任意可写目录后双击运行。
 3. 程序在 Windows 上会按需申请管理员权限（OpenP2P 建立隧道需要管理员权限），请在弹出的 UAC 提示中选择允许。
 4. 首次使用时可直接查看程序内的「使用教程」。
 
@@ -128,10 +128,10 @@ python main.py
 在源码目录中执行：
 
 ```powershell
-python -m PyInstaller -F -w -i icon.ico main.py --add-data "openp2p.exe;." --add-data "icon.ico;." --add-data "icon.png;." --collect-all flet_desktop --hidden-import mod_align --hidden-import mod_sync --hidden-import ui_kit --hidden-import win_titlebar --hidden-import tutorials --hidden-import tutorial_ui --hidden-import mod_table --hidden-import mod_config --distpath "..\dist" --workpath "..\build" --clean --noconfirm
+python -m PyInstaller -F -w --name MConVexl -i icon.ico main.py --add-data "openp2p.exe;." --add-data "icon.ico;." --add-data "icon.png;." --collect-all flet_desktop --hidden-import mod_align --hidden-import mod_sync --hidden-import ui_kit --hidden-import win_titlebar --hidden-import tutorials --hidden-import tutorial_ui --hidden-import mod_table --hidden-import mod_config --distpath "..\dist" --workpath "..\build" --clean --noconfirm
 ```
 
-也可以直接双击源码目录中的 `一键打包.bat`。打包完成后会生成上一级 `dist\main.exe`。
+也可以直接双击源码目录中的 `一键打包.bat`。打包完成后会生成上一级 `dist\MConVexl.exe`。
 
 ## 项目结构
 

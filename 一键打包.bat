@@ -40,7 +40,7 @@ if exist "..\build" rmdir /s /q "..\build" 2>nul
 if exist "main.spec" del /q "main.spec" 2>nul
 
 echo [3/3] 开始打包（约 1-3 分钟，请勿关闭窗口）...
-python -m PyInstaller -F -w -i icon.ico main.py --add-data "openp2p.exe;." --add-data "icon.ico;." --add-data "icon.png;." --collect-all flet_desktop --hidden-import mod_align --hidden-import ui_kit --distpath "..\dist" --workpath "..\build" --clean --noconfirm
+python -m PyInstaller -F -w --name MConVexl -i icon.ico main.py --add-data "openp2p.exe;." --add-data "icon.ico;." --add-data "icon.png;." --collect-all flet_desktop --hidden-import mod_align --hidden-import ui_kit --distpath "..\dist" --workpath "..\build" --clean --noconfirm
 if errorlevel 1 (
     echo.
     echo [失败] 打包出错，请把上面的红字发出来
@@ -49,12 +49,11 @@ if errorlevel 1 (
 )
 
 echo.
-if exist "..\dist\main.exe" (
-    echo [成功] 已生成：%cd%\..\dist\main.exe
-    echo 把这个 main.exe 单独发给朋友即可。
+if exist "..\dist\MConVexl.exe" (
+    echo [成功] 已生成：%cd%\..\dist\MConVexl.exe
+    echo 把这个 MConVexl.exe 单独发给朋友即可。
 ) else (
-    echo [异常] 没找到 dist\main.exe，请检查上面的输出
+    echo [异常] 没找到 dist\MConVexl.exe，请检查上面的输出
 )
 echo.
 pause
-
