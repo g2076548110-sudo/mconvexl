@@ -46,7 +46,10 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 # OpenP2P 子进程真实就绪信号（与 main.py 联机模式解析的日志格式一致）
 LOGIN_RE = re.compile(r"login ok\.\s*user=[^,]*,\s*node=([A-Za-z0-9_\-]+)")
 LISTEN_RE = re.compile(r"LISTEN ON PORT tcp:(\d+) START")
-TUNNEL_LOGIN_TIMEOUT = 30.0
+TUNNEL_LOGIN_TIMEOUT = 20.0
+# 单次握手尝试的超时上限：本地 OpenP2P 代理可能提前接受 TCP，握手等待过久会拖慢打洞；
+# 早失败、早重试，总连接超时仍由外层 timeout 控制。
+HANDSHAKE_ATTEMPT_TIMEOUT = 8.0
 # 传输能力协商：仅当双方都在握手 hello 中声明时才启用 V2 并行传输；旧版本自动回退旧协议
 TRANSFER_CAPS = ["parallel_v2"]
 # 仅在 OpenP2P 日志出现明确措辞时判定链路类型，否则保持 unknown，避免伪造直连/中继
@@ -2757,6 +2760,13 @@ class ModTunnel:
         p = self.proc
         return p is not None and p.poll() is None
 
+    def ready(self, role: str = "host") -> bool:
+        """当前进程是否存活且已完成 OpenP2P 就绪握手（供复用隧道前校验）。"""
+        if not self.running:
+            return False
+        target = self._listen_evt if role == "guest" else self._login_evt
+        return bool(target.is_set())
+
     def _reset_state(self) -> None:
         self._login_evt.clear()
         self._listen_evt.clear()
@@ -2904,10 +2914,14 @@ class ModTunnel:
             pid = getattr(p, "pid", "-")
             try:
                 if p.poll() is None:
-                    r = subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
-                                       creationflags=CREATE_NO_WINDOW,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    if getattr(r, "returncode", 1) != 0 and p.poll() is None:
+                    try:
+                        r = subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                                           creationflags=CREATE_NO_WINDOW, timeout=3,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        rc = getattr(r, "returncode", 1)
+                    except Exception:
+                        rc = 1
+                    if rc != 0 and p.poll() is None:
                         p.kill()
             except Exception:
                 try:
@@ -2915,13 +2929,18 @@ class ModTunnel:
                 except Exception:
                     pass
             try:
-                p.wait(timeout=3)
+                p.wait(timeout=2)
             except Exception:
                 # taskkill 失败/超时时必须再强制终止，避免旧 OpenP2P 与新进程同时使用同一节点 UID
                 try:
                     if p.poll() is None:
                         p.kill()
-                        p.wait(timeout=1)
+                        p.wait(timeout=2)
+                except Exception:
+                    pass
+                try:
+                    if p.poll() is None:
+                        os.kill(p.pid, 9)
                 except Exception:
                     pass
             try:
@@ -3158,6 +3177,14 @@ class ModAlignModule:
         self._closing = False
         self._tunnel = ModTunnel(self._exe, os.path.join(self._runtime_root, "mod_align_node"),
                                 self._enqueue_log)
+        # 已存活隧道的身份签名（role/UID/端口/配对码）；对比成功后保留给同步阶段复用，避免重复打洞
+        self._tunnel_live_sig = None
+        self._keep_tunnel_for_sync = False
+        # 后台预热：进入房主/加入房间表单后提前启动 OpenP2P，把 NAT/IPv6 探测和登录耗时
+        # 隐藏到用户填写/核对房间信息期间，点击连接时可直接复用同一条隧道
+        self._prewarm_lock = threading.RLock()
+        self._prewarm_gen = 0
+        self._prewarm_timer = None
         self._picker = None
         self._pick_target = None
         self.mod_table = None
@@ -3254,6 +3281,8 @@ class ModAlignModule:
 
     def _stop_tunnel(self, reason: str = "") -> None:
         """兼容真实 ModTunnel(reason=...) 与测试替身 stop() 无参签名。"""
+        self._tunnel_live_sig = None
+        self._keep_tunnel_for_sync = False
         try:
             try:
                 self._tunnel.stop(reason=reason)
@@ -3261,6 +3290,174 @@ class ModAlignModule:
                 self._tunnel.stop()
         except Exception:
             pass
+
+    def _tunnel_process_alive(self, role: str = "") -> bool:
+        """隧道进程是否真实存活（若存在 ready(role) 则同时要求已完成就绪握手）。"""
+        t = self._tunnel
+        try:
+            if not bool(getattr(t, "running", False)):
+                return False
+            fn = getattr(t, "ready", None)
+            if callable(fn):
+                try:
+                    return bool(fn(role or self.role))
+                except TypeError:
+                    return bool(fn())
+            if role == "guest" and hasattr(t, "_listen_evt"):
+                return bool(t._listen_evt.is_set())
+            if role == "host" and hasattr(t, "_login_evt"):
+                return bool(t._login_evt.is_set())
+            return True
+        except Exception:
+            return False
+
+    def _tunnel_live_matches(self, sig) -> bool:
+        if not sig or self._tunnel_live_sig != sig:
+            return False
+        return self._tunnel_process_alive(str(sig[0]))
+
+    def _tunnel_running_matches(self, sig) -> bool:
+        """签名一致且 OpenP2P 进程存活（允许仍在启动/等待 login 或 LISTEN）。"""
+        if not sig or self._tunnel_live_sig != sig:
+            return False
+        try:
+            return bool(getattr(self._tunnel, "running", False))
+        except Exception:
+            return False
+
+    def _cancel_prewarm(self) -> None:
+        """取消尚未执行的预热定时器；不关闭已经启动的隧道。"""
+        with self._prewarm_lock:
+            self._prewarm_gen += 1
+            t = self._prewarm_timer
+            self._prewarm_timer = None
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:
+                pass
+
+    def _schedule_prewarm_tunnel(self, delay: float = 0.8) -> None:
+        """在房主/加入房间表单空闲时，延迟启动后台隧道预热（不占用 _busy 任务状态）。"""
+        try:
+            if self._closing or self._busy:
+                return
+            if self._page_mode != "sync" or self._collab_mode not in ("host", "guest"):
+                return
+            if self.role != self._collab_mode or self._sync_subview() != "entry":
+                return
+            if self.container is not None and not bool(getattr(self.container, "visible", False)):
+                return
+        except Exception:
+            return
+        self._cancel_prewarm()
+        with self._prewarm_lock:
+            gen = self._prewarm_gen
+            timer = threading.Timer(max(0.0, float(delay)), self._prewarm_worker, args=(gen,))
+            timer.daemon = True
+            self._prewarm_timer = timer
+        try:
+            timer.start()
+        except Exception:
+            pass
+
+    def _prewarm_prepare(self, role: str):
+        """根据当前表单生成与正式连接完全一致的隧道签名和启动参数。"""
+        if role == "host":
+            port = self._to_int(self.port_text.value, 1, 65535)
+            if not port:
+                return None
+            pair = (self.pair or "").upper()
+            uid = str(self.uid or "").strip()
+            sig = ("host", uid, int(port), pair)
+            args = ["-newconfig", "-token", self._token, "-node", uid,
+                    "-srcport", str(port), "-sharebandwidth", "8"]
+            pp = self._pick_free_port()
+            if pp:
+                args += ["-publicipport", str(pp)]
+            return sig, args, {"role": role, "port": int(port), "pair": pair, "uid": uid}
+        pair = (self.guest_pair.value or "").strip().upper()
+        uid = (self.guest_uid.value or "").strip()
+        hp = self._to_int(self.guest_port.value, 1, 65535)
+        lp = self._to_int(self.guest_local.value, 1, 65535) or hp
+        if not pair or not uid or not hp or not lp:
+            return None
+        sig = ("guest", uid, int(hp), int(lp), pair)
+        args = ["-newconfig", "-token", self._token, "-node", self._gen_uid(),
+                "-peernode", uid, "-dstport", str(hp), "-srcport", str(lp),
+                "-sharebandwidth", "8"]
+        pp = self._pick_free_port()
+        if pp:
+            args += ["-publicipport", str(pp)]
+        return sig, args, {"role": role, "uid": uid, "hp": int(hp), "lp": int(lp), "pair": pair}
+
+    def _prewarm_worker(self, gen: int) -> None:
+        try:
+            if self._closing or self._busy:
+                return
+            if self._page_mode != "sync" or self._collab_mode not in ("host", "guest"):
+                return
+            if self.role != self._collab_mode or self._sync_subview() != "entry":
+                return
+            if self.container is not None and not bool(getattr(self.container, "visible", False)):
+                return
+            with self._prewarm_lock:
+                if gen != self._prewarm_gen:
+                    return
+            prep = self._prewarm_prepare(self.role)
+            if not prep:
+                return
+            sig, args, info = prep
+            old_running = False
+            with self._prewarm_lock:
+                if gen != self._prewarm_gen or self._busy or self._closing:
+                    return
+                if self._tunnel_live_sig == sig and bool(getattr(self._tunnel, "running", False)):
+                    return
+                old_running = bool(getattr(self._tunnel, "running", False))
+            if old_running:
+                # 旧预热隧道的房间信息已变化：先回收，再按新信息预热
+                self._stop_tunnel("房间信息变化，重新预热")
+            with self._prewarm_lock:
+                if gen != self._prewarm_gen or self._busy or self._closing:
+                    return
+                if self._tunnel_live_sig == sig and bool(getattr(self._tunnel, "running", False)):
+                    return
+                if bool(getattr(self._tunnel, "running", False)):
+                    return
+                if info["role"] == "host":
+                    if not self._port_free(info["port"]):
+                        return
+                else:
+                    lp = info["lp"]
+                    if not self._port_free(lp) or self._local_port_occupied(lp):
+                        return
+                try:
+                    self._tunnel.start(args)
+                except Exception as e:
+                    self._tunnel_live_sig = None
+                    try:
+                        self.log("提前预热 OpenP2P 失败：{}".format(e))
+                    except Exception:
+                        pass
+                    return
+                self._tunnel_live_sig = sig
+            try:
+                self.log("已提前启动 OpenP2P 隧道（后台预热，点击连接后可直接复用）")
+                self._refresh_action_state()
+                self.page.update()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _start_tunnel_args(self, args) -> None:
+        """检查取消信号后启动隧道；若启动瞬间恰逢用户停止，立即回收进程，避免残留占用端口。"""
+        _check_cancel(self._cancel_evt)
+        self._tunnel.start(args)
+        if self._cancel_evt.is_set():
+            self._stop_tunnel("启动后立即取消")
+            raise TaskCancelled("用户手动停止")
 
     def _wait_tunnel_ready(self, role: str, timeout: float = TUNNEL_LOGIN_TIMEOUT) -> None:
         """等待 OpenP2P 隧道真正登录/监听就绪；失败或取消立即抛出，不再盲目继续。"""
@@ -3510,6 +3707,10 @@ class ModAlignModule:
 
             self.local_anomaly_text = ft.Text("", size=12, color=C["orange"], expand=True,
                                               selectable=True)
+            self.btn_auto_fix_duplicates = UIK.primary_button(
+                "自动解决重复项", ft.Icons.AUTO_FIX_HIGH,
+                lambda e: self._on_auto_fix_duplicates(), height=30)
+            self.btn_auto_fix_duplicates.visible = False
             self.btn_local_anomalies = UIK.ghost_button(
                 "查看异常详情 ▾", on_click=lambda e: self._toggle_local_anomalies(),
                 size=12, height=28)
@@ -3517,6 +3718,7 @@ class ModAlignModule:
                 content=ft.Row([
                     ft.Icon(ft.Icons.REPORT_PROBLEM_OUTLINED, size=16, color=C["orange"]),
                     self.local_anomaly_text,
+                    self.btn_auto_fix_duplicates,
                     self.btn_local_anomalies,
                 ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 bgcolor=C["orange_soft"], border_radius=UIK.RADIUS["control"],
@@ -4358,6 +4560,20 @@ class ModAlignModule:
                 bgcolor=C["primary_soft"], border_radius=UIK.RADIUS["control"],
                 padding=ft.padding.symmetric(10, 12), visible=False,
             )
+            self.verify_auto_title = ft.Text("自动处理提示（仅提示，不影响对齐结果）",
+                                             size=12, weight=ft.FontWeight.W_600,
+                                             color=C["primary"])
+            self.verify_auto_detail = ft.Text("", size=11.5, color=C["text2"],
+                                              selectable=True, expand=True)
+            self.verify_auto_box = ft.Container(
+                content=ft.Row([
+                    ft.Icon(ft.Icons.AUTO_FIX_HIGH_OUTLINED, size=17, color=C["primary"]),
+                    ft.Column([self.verify_auto_title, self.verify_auto_detail],
+                              spacing=2, tight=True, expand=True),
+                ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
+                bgcolor=C["primary_soft"], border_radius=UIK.RADIUS["control"],
+                padding=ft.padding.symmetric(10, 12), visible=False,
+            )
 
             # 同步结果统计
             self.result_success_text = ft.Text("—", size=22, weight=ft.FontWeight.W_600,
@@ -4368,6 +4584,8 @@ class ModAlignModule:
                                                color=C["text"])
             self.result_extra_text = ft.Text("—", size=22, weight=ft.FontWeight.W_600,
                                              color=C["text"])
+            self.result_duplicate_auto_text = ft.Text("—", size=22, weight=ft.FontWeight.W_600,
+                                                      color=C["text"])
 
             def _result_stat(label, ref, hint=""):
                 parts = [ft.Text(label, size=11.5, color=C["text3"]), ref]
@@ -4385,6 +4603,7 @@ class ModAlignModule:
                 _result_stat("失败 / 配置失败", self.result_failed_text, "传输、校验或配置失败"),
                 _result_stat("跳过 / 未处理", self.result_skipped_text, "冲突、依赖缺失或无法自动处理"),
                 _result_stat("已停用（保留文件）", self.result_extra_text, "额外 Mod"),
+                _result_stat("重复自动清除", self.result_duplicate_auto_text, "同 ID 多余副本已备份并移出"),
             ], spacing=8, run_spacing=8, wrap=True)
 
             self.result_extra_detail = ft.Text("", size=11.5, color=C["text3"],
@@ -4509,6 +4728,7 @@ class ModAlignModule:
                                                      color=C["text3"])),
                 self.verify_banner,
                 self.verify_dlc_box,
+                self.verify_auto_box,
                 result_stats,
                 self.result_extra_detail,
                 self.result_failed_box,
@@ -4973,9 +5193,14 @@ class ModAlignModule:
             kind = self._task_kind or ""
             policy_ok = self.sync_policy in ("host", "guest")
             self.btn_scan.disabled = busy
+            if hasattr(self, "btn_auto_fix_duplicates"):
+                self.btn_auto_fix_duplicates.disabled = busy
             self.btn_compare.disabled = busy
             self.btn_sync.disabled = bool(busy or not policy_ok)
-            self.btn_stop.disabled = not busy
+            idle_tunnel = (not busy) and (
+                self._tunnel_live_matches(self._tunnel_live_sig)
+                or self._tunnel_running_matches(self._tunnel_live_sig))
+            self.btn_stop.disabled = not (busy or idle_tunnel)
             self.btn_confirm_sync.disabled = not (
                 busy and kind == "sync" and self.sync_plan is not None
                 and not self._sync_confirm_evt.is_set()
@@ -5076,7 +5301,7 @@ class ModAlignModule:
                     circle.bgcolor = C["primary"]
                     circle.border = ft.border.all(1, C["primary"])
                     circle_text.value = str(num)
-                    circle_text.color = "#FFFFFF"
+                    circle_text.color = C["primary_ink"]
                     label.color = C["text"]
                     node.bgcolor = C["primary_soft"]
                 else:
@@ -5456,11 +5681,14 @@ class ModAlignModule:
             self.result_skipped_text.color = C["text"]
             self.result_extra_text.value = "—"
             self.result_extra_text.color = C["text"]
+            self.result_duplicate_auto_text.value = "—"
+            self.result_duplicate_auto_text.color = C["text"]
             self.result_failed_box.visible = False
             self.result_skipped_box.visible = False
             self.result_extra_detail.visible = False
             self.verify_actions.visible = False
             self.verify_dlc_box.visible = False
+            self.verify_auto_box.visible = False
             self.sync_result_box.visible = False
         except Exception:
             pass
@@ -5636,6 +5864,27 @@ class ModAlignModule:
             self.verify_dlc_box.visible = bool(dlc_info_text)
             self.verify_dlc_detail.value = dlc_info_text
 
+            # 重复 PackageId / 连带依赖问题已自动处理：仅作中性提示，不计入失败或未处理
+            auto_resolved = sess.get("auto_resolved")
+            if not isinstance(auto_resolved, list) or not auto_resolved:
+                auto_resolved = auto_res.get("auto_resolved") or []
+            auto_resolved = [x for x in auto_resolved
+                             if isinstance(x, dict) and x.get("pkg")]
+            auto_info_text = ""
+            if auto_resolved:
+                names = []
+                for x in auto_resolved:
+                    nm = clean_display_name(x.get("name")) or x.get("pkg") or "未命名"
+                    if nm not in names:
+                        names.append(nm)
+                auto_info_text = (
+                    "已自动处理 {} 个重复 PackageId：{}。\n"
+                    "已保留与目标环境内容一致的副本，多余副本已完整备份并移出 Mod 扫描目录，"
+                    "因重复副本导致的依赖缺失已一并自动满足；无需手动处理，不影响本次对齐结果。".format(
+                        len(auto_resolved), "、".join(names)))
+            self.verify_auto_box.visible = bool(auto_info_text)
+            self.verify_auto_detail.value = auto_info_text
+
             def _auto_stats_line():
                 return ("成功安装 {} · 自动启用 {} · 加载顺序调整 {} · 自动配置失败 {} · 未处理 {}".format(
                     int(auto_res.get("installed_count") or 0),
@@ -5718,6 +5967,9 @@ class ModAlignModule:
             self.result_skipped_text.color = C["orange"] if skipped_n else C["green"]
             self.result_extra_text.value = str(extra_n)
             self.result_extra_text.color = C["text"] if extra_n else C["text3"]
+            auto_cleared_n = len(auto_resolved)
+            self.result_duplicate_auto_text.value = str(auto_cleared_n)
+            self.result_duplicate_auto_text.color = C["primary"] if auto_cleared_n else C["text3"]
 
             # 失败 Mod：名称 + 可理解的原因 + PackageId / 是否可重试（独立列，不污染名称/原因文本）
             failed_rows = []
@@ -6087,6 +6339,10 @@ class ModAlignModule:
             return
         if value not in ("host", "guest"):
             return
+        # 切换连接身份前关闭已保留的隧道，避免旧代理端口/节点身份继续占用
+        self._cancel_prewarm()
+        if self._tunnel_live_matches(self._tunnel_live_sig) or bool(getattr(self._tunnel, "running", False)):
+            self._stop_tunnel("切换对齐身份")
         self.role = value
         self._collab_mode = value
         self._collab_selected = value
@@ -6101,6 +6357,7 @@ class ModAlignModule:
         self._refresh_role_style()
         self._refresh_port_hints()
         self._refresh_wizard()
+        self._schedule_prewarm_tunnel(0.35)
         try:
             self.page.update()
         except Exception:
@@ -6132,6 +6389,7 @@ class ModAlignModule:
     def _regen_pair(self) -> None:
         self.pair = _pair_code()
         self.pair_text.value = self.pair
+        self._schedule_prewarm_tunnel(0.2)
         self.page.update()
 
     def _copy(self, text: str) -> None:
@@ -6393,6 +6651,7 @@ class ModAlignModule:
         with self._task_lock:
             if self._busy:
                 return False
+            self._cancel_prewarm()
             self._cancel_evt.clear()
             self._busy = True
             self._task_kind = kind
@@ -6416,7 +6675,19 @@ class ModAlignModule:
                 return
             cancelled = self._cancel_evt.is_set()
             kind = self._task_kind
-            self._stop_tunnel("任务收尾")
+            # 对比成功且隧道仍真实就绪时保留连接，下一步「开始同步」直接复用，避免二次启动 OpenP2P/二次打洞
+            keep = False
+            if kind == "compare" and not cancelled and self._keep_tunnel_for_sync:
+                keep = bool(self._tunnel_live_matches(self._tunnel_live_sig))
+            self._keep_tunnel_for_sync = False
+            if keep:
+                try:
+                    self.log("保留 OpenP2P 隧道用于后续同步（PID {}），避免重复打洞".format(
+                        self._tunnel_pid() or "-"))
+                except Exception:
+                    pass
+            else:
+                self._stop_tunnel("任务收尾")
             try:
                 if kind == "sync" and cancelled and self.sync_result is None:
                     self.sync_plan = None
@@ -6456,6 +6727,9 @@ class ModAlignModule:
         if not self._begin_task("scan"):
             self._toast("正在忙，请稍候")
             return
+        # 本地重新扫描不依赖隧道；先关闭空闲保留连接，避免端口/进程残留
+        if self._tunnel_live_matches(self._tunnel_live_sig) or bool(getattr(self._tunnel, "running", False)):
+            self._stop_tunnel("重新扫描本机 Mod")
         self._wait_override = ""
         self._wizard_phase = "scan"
         self._local_scan_state = "scanning"
@@ -6531,6 +6805,135 @@ class ModAlignModule:
         finally:
             if not from_compare:
                 self._end_task()
+
+    def _on_auto_fix_duplicates(self) -> None:
+        """对齐前扫描发现重复 PackageId 时，一键备份并移出多余副本后重新扫描。"""
+        if self._busy:
+            self._toast("正在处理中，请稍候")
+            return
+        man = self.manifest or {}
+        rep = man.get("scanReport") or {}
+        tot = rep.get("totals") or {}
+        dups = int(tot.get("duplicates") or 0)
+        if dups <= 0:
+            self._toast("当前扫描结果中没有重复 PackageId 项")
+            self._update_overview()
+            try:
+                self.page.update()
+            except Exception:
+                pass
+            return
+        if not self._begin_task("dedup"):
+            self._toast("正在忙，请稍候")
+            return
+        self._cancel_evt.clear()
+        self._local_anomaly_expanded = False
+        self._status("正在自动解决重复项…", self.C["orange"])
+        self._set_local_scan_progress(0.05, "正在准备备份并整理重复 PackageId 副本…", True)
+        self.log("开始自动解决重复项：发现 {} 组重复 PackageId".format(dups))
+        self._update_overview()
+        self._refresh_action_state()
+        self.page.update()
+        self._start_task_thread(self._dedup_worker)
+
+    def _dedup_worker(self) -> None:
+        try:
+            _check_cancel(self._cancel_evt)
+            man = self.manifest or {}
+            rep = man.get("scanReport") or {}
+            groups = rep.get("duplicates") or []
+            pkgs = []
+            meta = {}
+            seen = set()
+            for g in groups:
+                raw = str(g.get("pkg") or "").strip()
+                p = raw.lower()
+                if not p or p in seen:
+                    continue
+                seen.add(p)
+                pkgs.append(p)
+                meta[p] = {"name": str(g.get("name") or raw), "contentHash": ""}
+            if not pkgs:
+                self._set_local_scan_progress(None)
+                self._toast("当前扫描结果中没有重复 PackageId 项")
+                return
+            import mod_config as MC
+            backup_dir = os.path.join(
+                self._runtime_root, "mod_sync_backups",
+                time.strftime("%Y%m%d_%H%M%S") + "_dedup", "mods_dedup")
+            self._set_local_scan_progress(0.2, "正在备份并移出多余副本…", True)
+            resolved, errors = MC._auto_resolve_duplicate_copies(
+                man, meta, pkgs, set(), {}, backup_dir, cancel=self._cancel_evt)
+            _check_cancel(self._cancel_evt)
+            removed_total = 0
+            for r in resolved:
+                removed = r.get("removed") or []
+                removed_total += len(removed)
+                self.log("自动整理重复项 [{}] {}：保留 {}，移出 {} 个多余副本，备份到 {}".format(
+                    r.get("pkg") or "", r.get("name") or "", r.get("kept") or "",
+                    len(removed), "；".join(r.get("backup") or []) or backup_dir))
+            for e in errors:
+                self.log("重复项自动处理失败 [{}]：{}".format(
+                    e.get("pkg") or "", e.get("reason") or ""))
+            if resolved:
+                self._set_local_scan_progress(
+                    0.65, "已整理 {} 组重复项，正在重新扫描验证…".format(len(resolved)), True)
+                self._local_scan_state = "scanning"
+                self._scan_run()
+                tot2 = ((self.manifest or {}).get("scanReport") or {}).get("totals") or {}
+                remain = int(tot2.get("duplicates") or 0)
+                if errors:
+                    first_err = str((errors[0] or {}).get("reason") or "部分重复项无法安全处理")
+                    msg = ("已自动整理 {} 组重复项（移出 {} 个多余副本并已完整备份），"
+                           "仍有 {} 项需手动处理：{}").format(
+                        len(resolved), removed_total, len(errors), first_err)
+                    self._status("重复项已部分处理（{} 项未处理）".format(len(errors)), self.C["orange"])
+                elif remain:
+                    msg = ("已自动整理 {} 组重复项，但重新扫描后仍发现 {} 组重复，"
+                           "请展开异常详情检查路径").format(len(resolved), remain)
+                    self._status("仍有 {} 组重复项".format(remain), self.C["orange"])
+                else:
+                    msg = ("已自动解决 {} 组重复项：移出 {} 个多余副本（已完整备份），"
+                           "并已重新扫描验证通过").format(len(resolved), removed_total)
+                    self._status("重复项已自动解决", self.C["green"])
+                self.log("自动解决重复项完成：{}".format(msg))
+                self._toast(msg)
+            else:
+                self._set_local_scan_progress(None)
+                if errors:
+                    first_err = str((errors[0] or {}).get("reason") or "无法安全处理重复副本")
+                    msg = "未能自动解决重复项：{}".format(first_err)
+                else:
+                    msg = "没有找到可安全自动处理的重复副本，请展开异常详情查看具体路径"
+                self._status("重复项未处理", self.C["orange"])
+                self.log(msg)
+                self._toast(msg)
+                self._update_overview()
+            try:
+                self.page.update()
+            except Exception:
+                pass
+        except TaskCancelled:
+            self._set_local_scan_progress(None)
+            self._local_scan_state = "cancelled"
+            self.log("自动解决重复项已停止")
+            try:
+                self._update_overview()
+                self.page.update()
+            except Exception:
+                pass
+        except Exception as e:
+            self._set_local_scan_progress(None)
+            self._status("自动解决重复项失败", self.C["red"])
+            self.log("自动解决重复项异常：{}".format(e))
+            self._toast("自动解决重复项失败：{}".format(e))
+            try:
+                self._update_overview()
+                self.page.update()
+            except Exception:
+                pass
+        finally:
+            self._end_task()
 
     def _scan_diag_text(self, man: dict) -> str:
         rep = (man or {}).get("scanReport") or {}
@@ -6867,6 +7270,10 @@ class ModAlignModule:
                     valid, " · {} 项异常".format(issues) if issues else "")
                 self.ov_mine_scan.color = C["orange"] if issues else C["green"]
                 self.local_anomaly_bar.visible = issues > 0
+                if hasattr(self, "btn_auto_fix_duplicates"):
+                    self.btn_auto_fix_duplicates.visible = bool(
+                        duplicates > 0 and not scanning and not self._busy)
+                    self.btn_auto_fix_duplicates.disabled = bool(self._busy)
                 if issues:
                     bits = []
                     if invalid:
@@ -6924,6 +7331,8 @@ class ModAlignModule:
                 self.ov_local_dlc.value = "—"
                 self.ov_local_dlc_detail.value = "扫描后显示已识别的 DLC"
                 self.local_anomaly_bar.visible = False
+                if hasattr(self, "btn_auto_fix_duplicates"):
+                    self.btn_auto_fix_duplicates.visible = False
                 self.local_anomaly_box.visible = False
                 self.local_anomaly_text.value = ""
                 if scanning:
@@ -7374,32 +7783,53 @@ class ModAlignModule:
                 port = self._to_int(self.port_text.value, 1, 65535)
                 if not port:
                     raise ValueError("端口填写有误（1-65535）")
-                if not self._port_free(port):
-                    raise ValueError("本机 {} 端口已被占用，换一个".format(port))
+                pair = (self.pair or "").upper()
+                sig = ("host", str(self.uid or "").strip(), int(port), pair)
+                reuse = self._tunnel_running_matches(sig)
+                if not reuse:
+                    # 房间信息已变化或旧隧道不可用：先彻底关闭旧隧道，再检查端口并重建
+                    if bool(getattr(self._tunnel, "running", False)):
+                        self._stop_tunnel("房间信息变化，重建隧道")
+                    if not self._port_free(port):
+                        raise ValueError("本机 {} 端口已被占用，换一个".format(port))
                 self.settings["port"] = port
                 self._save_settings()
-                pair = (self.pair or "").upper()
-                args = ["-newconfig", "-token", self._token, "-node", self.uid,
-                        "-srcport", str(port), "-sharebandwidth", "8"]
-                pp = self._pick_free_port()
-                if pp:
-                    args += ["-publicipport", str(pp)]
                 self._active_stage_key = "service_start"
                 self._ui_last_activity = time.time()
-                self._status("正在启动隧道…", C["orange"])
-                self._stage_detail(title="阶段 2 · 交换双方完整清单",
-                                   info="正在启动 OpenP2P 隧道（房主 / 监听端）并等待登录…",
-                                   action="等待 OpenP2P 登录并建立本地监听；若长时间无变化，请检查隧道进程与网络",
-                                   indeterminate=True, pct_text="正在启动 OpenP2P 隧道…",
-                                   update=True)
-                self.log("启动 openp2p（V4 双向同步 / 房主）：" + " ".join(
-                    [a if a != self._token else "<token>" for a in args]))
-                _check_cancel(self._cancel_evt)
-                self._tunnel.start(args)
-                self.log("等待 openp2p 登录…（PID {}）".format(self._tunnel_pid()))
-                t_tunnel0 = time.time()
-                self._wait_tunnel_ready("host")
-                tunnel_ready_s = round(max(0.0, time.time() - t_tunnel0), 3)
+                if reuse:
+                    t_reuse0 = time.time()
+                    if not self._tunnel_process_alive("host"):
+                        self._wait_tunnel_ready("host")
+                    tunnel_ready_s = round(max(0.0, time.time() - t_reuse0), 3)
+                    self._tunnel_live_sig = ("host", str(self.uid or "").strip(), int(port), pair)
+                    self._status("复用已建立的对齐隧道…", C["orange"])
+                    self._stage_detail(title="阶段 2 · 交换双方完整清单",
+                                       info="已复用对比阶段建立的 OpenP2P 隧道，跳过第二次打洞，等待好友接入…",
+                                       action="等待好友点击「开始同步」并通过同一隧道连入",
+                                       indeterminate=True, pct_text="复用已建立隧道…",
+                                       update=True)
+                    self.log("复用对比阶段已建立的 OpenP2P 隧道（PID {}），跳过第二次打洞".format(
+                        self._tunnel_pid() or "-"))
+                else:
+                    args = ["-newconfig", "-token", self._token, "-node", self.uid,
+                            "-srcport", str(port), "-sharebandwidth", "8"]
+                    pp = self._pick_free_port()
+                    if pp:
+                        args += ["-publicipport", str(pp)]
+                    self._status("正在启动隧道…", C["orange"])
+                    self._stage_detail(title="阶段 2 · 交换双方完整清单",
+                                       info="正在启动 OpenP2P 隧道（房主 / 监听端）并等待登录…",
+                                       action="等待 OpenP2P 登录并建立本地监听；若长时间无变化，请检查隧道进程与网络",
+                                       indeterminate=True, pct_text="正在启动 OpenP2P 隧道…",
+                                       update=True)
+                    self.log("启动 openp2p（V4 双向同步 / 房主）：" + " ".join(
+                        [a if a != self._token else "<token>" for a in args]))
+                    self._start_tunnel_args(args)
+                    self.log("等待 openp2p 登录…（PID {}）".format(self._tunnel_pid()))
+                    t_tunnel0 = time.time()
+                    self._wait_tunnel_ready("host")
+                    tunnel_ready_s = round(max(0.0, time.time() - t_tunnel0), 3)
+                    self._tunnel_live_sig = ("host", str(self.uid or "").strip(), int(port), pair)
                 self.log("配对码：{}   UID：{}   端口：{}".format(pair, self.uid, port))
                 self.settings["uid"] = self.uid
                 self._save_settings()
@@ -7417,8 +7847,8 @@ class ModAlignModule:
                     confirm_evt=self._sync_confirm_evt, reject_evt=self._sync_reject_evt,
                     on_event=on_event, log=self.log, cancel=self._cancel_evt,
                     timeout=120.0, scan_callback=self._sync_rescan,
-                    handshake_timeout=30.0, send_timeout=60.0, recv_timeout=60.0,
-                    confirm_timeout=300.0, diag_ctx=diag_ctx)
+                    handshake_timeout=HANDSHAKE_ATTEMPT_TIMEOUT, send_timeout=60.0,
+                    recv_timeout=60.0, confirm_timeout=300.0, diag_ctx=diag_ctx)
             else:
                 pair = (self.guest_pair.value or "").strip().upper()
                 uid = (self.guest_uid.value or "").strip()
@@ -7430,43 +7860,71 @@ class ModAlignModule:
                     raise ValueError("请填写对方（房主）的 UID")
                 if not hp:
                     raise ValueError("对方端口填写有误")
-                if not self._port_free(lp) or self._local_port_occupied(lp):
-                    alt = self._pick_free_port()
-                    if not alt or self._local_port_occupied(alt) or not self._port_free(alt):
-                        alt = self._find_free_local_port(lp)
-                    lp = alt or lp
-                    self._guest_local_manual = True
-                    self._guest_autofill_guard = True
+                sig = ("guest", uid, int(hp), int(lp), pair)
+                reuse = self._tunnel_running_matches(sig)
+                if reuse:
+                    # 复用自身 OpenP2P 代理时，该端口本来就会被隧道监听，绝不能按“被占用”重选端口
                     try:
-                        self.guest_local.value = str(lp)
-                    finally:
-                        self._guest_autofill_guard = False
-                    self.log("本机代理端口被占用，改用 {}".format(lp))
+                        actual_lp = getattr(self._tunnel, "listen_port", None)
+                        if actual_lp and int(actual_lp) != int(lp):
+                            reuse = False
+                    except Exception:
+                        reuse = False
+                if not reuse:
+                    if bool(getattr(self._tunnel, "running", False)):
+                        self._stop_tunnel("房间信息变化，重建隧道")
+                    if not self._port_free(lp) or self._local_port_occupied(lp):
+                        alt = self._pick_free_port()
+                        if not alt or self._local_port_occupied(alt) or not self._port_free(alt):
+                            alt = self._find_free_local_port(lp)
+                        lp = alt or lp
+                        self._guest_local_manual = True
+                        self._guest_autofill_guard = True
+                        try:
+                            self.guest_local.value = str(lp)
+                        finally:
+                            self._guest_autofill_guard = False
+                        self.log("本机代理端口被占用，改用 {}".format(lp))
                 self.settings.update({"guest_uid": uid, "guest_port": hp, "guest_local": lp,
                                       "guest_local_manual": bool(self._guest_local_manual)})
                 self._save_settings()
-                args = ["-newconfig", "-token", self._token, "-node", self._gen_uid(),
-                        "-peernode", uid, "-dstport", str(hp), "-srcport", str(lp),
-                        "-sharebandwidth", "8"]
-                pp = self._pick_free_port()
-                if pp:
-                    args += ["-publicipport", str(pp)]
                 self._active_stage_key = "service_start"
                 self._ui_last_activity = time.time()
-                self._status("正在启动隧道…", C["orange"])
-                self._stage_detail(title="阶段 2 · 交换双方完整清单",
-                                   info="正在启动 OpenP2P 隧道（加入方）并等待本地代理监听…",
-                                   action="等待 OpenP2P 登录并建立本地代理端口；若长时间无变化，请检查隧道进程与网络",
-                                   indeterminate=True, pct_text="正在启动 OpenP2P 隧道…",
-                                   update=True)
-                self.log("启动 openp2p（V4 双向同步 / 加入方）：" + " ".join(
-                    [a if a != self._token else "<token>" for a in args]))
-                _check_cancel(self._cancel_evt)
-                self._tunnel.start(args)
-                self.log("等待 openp2p 本地代理监听…（PID {}）".format(self._tunnel_pid()))
-                t_tunnel0 = time.time()
-                self._wait_tunnel_ready("guest")
-                tunnel_ready_s = round(max(0.0, time.time() - t_tunnel0), 3)
+                if reuse:
+                    t_reuse0 = time.time()
+                    if not self._tunnel_process_alive("guest"):
+                        self._wait_tunnel_ready("guest")
+                    tunnel_ready_s = round(max(0.0, time.time() - t_reuse0), 3)
+                    self._tunnel_live_sig = ("guest", uid, int(hp), int(lp), pair)
+                    self._status("复用已建立的对齐隧道…", C["orange"])
+                    self._stage_detail(title="阶段 2 · 交换双方完整清单",
+                                       info="已复用对比阶段建立的 OpenP2P 隧道（本机代理端口 {}），跳过第二次打洞…".format(lp),
+                                       action="等待房主点击「开始同步」后通过同一隧道连接",
+                                       indeterminate=True, pct_text="复用已建立隧道…",
+                                       update=True)
+                    self.log("复用对比阶段已建立的 OpenP2P 隧道（PID {}，代理端口 {}），跳过第二次打洞".format(
+                        self._tunnel_pid() or "-", lp))
+                else:
+                    args = ["-newconfig", "-token", self._token, "-node", self._gen_uid(),
+                            "-peernode", uid, "-dstport", str(hp), "-srcport", str(lp),
+                            "-sharebandwidth", "8"]
+                    pp = self._pick_free_port()
+                    if pp:
+                        args += ["-publicipport", str(pp)]
+                    self._status("正在启动隧道…", C["orange"])
+                    self._stage_detail(title="阶段 2 · 交换双方完整清单",
+                                       info="正在启动 OpenP2P 隧道（加入方）并等待本地代理监听…",
+                                       action="等待 OpenP2P 登录并建立本地代理端口；若长时间无变化，请检查隧道进程与网络",
+                                       indeterminate=True, pct_text="正在启动 OpenP2P 隧道…",
+                                       update=True)
+                    self.log("启动 openp2p（V4 双向同步 / 加入方）：" + " ".join(
+                        [a if a != self._token else "<token>" for a in args]))
+                    self._start_tunnel_args(args)
+                    self.log("等待 openp2p 本地代理监听…（PID {}）".format(self._tunnel_pid()))
+                    t_tunnel0 = time.time()
+                    self._wait_tunnel_ready("guest")
+                    tunnel_ready_s = round(max(0.0, time.time() - t_tunnel0), 3)
+                    self._tunnel_live_sig = ("guest", uid, int(hp), int(lp), pair)
                 diag_ctx = {
                     "tunnel_pid": getattr(self._tunnel, "pid", None),
                     "tunnel_node": getattr(self._tunnel, "node", ""),
@@ -7481,8 +7939,8 @@ class ModAlignModule:
                     confirm_evt=self._sync_confirm_evt, reject_evt=self._sync_reject_evt,
                     on_event=on_event, log=self.log, cancel=self._cancel_evt,
                     timeout=120.0, scan_callback=self._sync_rescan,
-                    handshake_timeout=30.0, send_timeout=60.0, recv_timeout=60.0,
-                    confirm_timeout=300.0, diag_ctx=diag_ctx)
+                    handshake_timeout=HANDSHAKE_ATTEMPT_TIMEOUT, send_timeout=60.0,
+                    recv_timeout=60.0, confirm_timeout=300.0, diag_ctx=diag_ctx)
             _check_cancel(self._cancel_evt)
             self._finish_sync(out)
         except TaskCancelled:
@@ -8385,6 +8843,7 @@ class ModAlignModule:
         if not self._begin_task("compare"):
             self._toast("正在忙，请稍候")
             return
+        # 不在这里杀掉已预热的隧道：_run_host/_run_guest 会复用同签名的隧道，仅重建不匹配的旧隧道
         self._page_mode = "sync"
         if self._collab_mode not in ("host", "guest"):
             self._collab_mode = self.role
@@ -8542,26 +9001,61 @@ class ModAlignModule:
         port = self._to_int(self.port_text.value, 1, 65535)
         if not port:
             raise ValueError("端口填写有误（1-65535）")
-        if not self._port_free(port):
-            raise ValueError("本机 {} 端口已被占用，换一个".format(port))
+        pair = (self.pair or "").upper()
+        sig = ("host", str(self.uid or "").strip(), int(port), pair)
+        with self._prewarm_lock:
+            self._prewarm_gen += 1
+            timer = self._prewarm_timer
+            self._prewarm_timer = None
+            if timer is not None:
+                try:
+                    timer.cancel()
+                except Exception:
+                    pass
+            reuse = (self._tunnel_live_sig == sig
+                     and bool(getattr(self._tunnel, "running", False)))
+        if not reuse:
+            # 房间信息已变化或旧隧道不可用：先彻底关闭旧隧道，再检查端口并重建
+            if bool(getattr(self._tunnel, "running", False)):
+                self._stop_tunnel("房间信息变化，重建隧道")
+            if not self._port_free(port):
+                raise ValueError("本机 {} 端口已被占用，换一个".format(port))
         self.settings["port"] = port
         self._save_settings()
-        pair = (self.pair or "").upper()
         args = ["-newconfig", "-token", self._token, "-node", self.uid,
                 "-srcport", str(port), "-sharebandwidth", "8"]
         pp = self._pick_free_port()
         if pp:
             args += ["-publicipport", str(pp)]
-        self._status("正在启动隧道…", C["orange"])
-        self._stage_detail(title="阶段 2 · 交换好友清单",
-                           info="正在启动 OpenP2P 隧道（房主 / 监听端）…",
-                           action="等待 openp2p 登录", pct=None, update=True)
-        self.log("启动 openp2p（房主/监听）：" + " ".join(
-            [a if a != self._token else "<token>" for a in args]))
-        _check_cancel(self._cancel_evt)
-        self._tunnel.start(args)
+        if reuse:
+            self._status("正在复用已预热的隧道…", C["orange"])
+            self._stage_detail(title="阶段 2 · 交换好友清单",
+                               info="已提前预热 OpenP2P 隧道，正在完成登录/复用现有隧道，无需重新打洞…",
+                               action="等待 openp2p 登录", pct=None, update=True)
+            self.log("复用已预热的 OpenP2P 隧道（PID {}），不重复启动".format(self._tunnel_pid() or "-"))
+        else:
+            self._status("正在启动隧道…", C["orange"])
+            self._stage_detail(title="阶段 2 · 交换好友清单",
+                               info="正在启动 OpenP2P 隧道（房主 / 监听端）…",
+                               action="等待 openp2p 登录", pct=None, update=True)
+            self.log("启动 openp2p（房主/监听）：" + " ".join(
+                [a if a != self._token else "<token>" for a in args]))
+            _check_cancel(self._cancel_evt)
+            self._start_tunnel_args(args)
         self.log("等待 openp2p 登录…（PID {}）".format(self._tunnel_pid()))
-        self._wait_tunnel_ready("host")
+        try:
+            self._wait_tunnel_ready("host")
+        except Exception:
+            if (reuse and not bool(getattr(self._tunnel, "running", False))
+                    and not self._cancel_evt.is_set() and not self._closing):
+                self.log("预热的 OpenP2P 隧道已退出，重新启动隧道…")
+                self._stop_tunnel("预热隧道不可用")
+                _check_cancel(self._cancel_evt)
+                self._start_tunnel_args(args)
+                self._wait_tunnel_ready("host")
+            else:
+                raise
+        self._tunnel_live_sig = ("host", str(self.uid or "").strip(), int(port), pair)
         self.settings["uid"] = self.uid
         self._save_settings()
         self._wait_override = "已创建对齐房间并等待好友加入：请让好友在「加入对齐房间」填写配对码 {}、你的 UID {} 和游戏端口 {}。".format(pair, self.uid, port)
@@ -8572,7 +9066,8 @@ class ModAlignModule:
         self.log("配对码：{}   UID：{}   端口：{}".format(pair, self.uid, port))
         _check_cancel(self._cancel_evt)
         peer = exchange_server(port, pair, self.manifest, self.log, timeout=120.0,
-                               on_event=self._on_exchange_event, cancel=self._cancel_evt)
+                               on_event=self._on_exchange_event, cancel=self._cancel_evt,
+                               handshake_timeout=HANDSHAKE_ATTEMPT_TIMEOUT)
         _check_cancel(self._cancel_evt)
         self.peer = peer
         n_peer = len(peer.get("activeOrder") or [])
@@ -8596,19 +9091,35 @@ class ModAlignModule:
             raise ValueError("请填写对方（房主）的 UID")
         if not hp:
             raise ValueError("对方端口填写有误")
-        if not self._port_free(lp) or self._local_port_occupied(lp):
-            alt = self._pick_free_port()
-            if not alt or self._local_port_occupied(alt) or not self._port_free(alt):
-                alt = self._find_free_local_port(lp)
-            lp = alt or lp
-            self._guest_autofill_guard = True
-            try:
-                self.guest_local.value = str(lp)
-            finally:
-                self._guest_autofill_guard = False
-            self._guest_local_manual = True
-            self.settings["guest_local_manual"] = True
-            self.log("本机代理端口被占用，改用 {}".format(lp))
+        sig = ("guest", uid, int(hp), int(lp), pair)
+        with self._prewarm_lock:
+            self._prewarm_gen += 1
+            timer = self._prewarm_timer
+            self._prewarm_timer = None
+            if timer is not None:
+                try:
+                    timer.cancel()
+                except Exception:
+                    pass
+            reuse = (self._tunnel_live_sig == sig
+                     and bool(getattr(self._tunnel, "running", False)))
+        if not reuse:
+            if bool(getattr(self._tunnel, "running", False)):
+                self._stop_tunnel("房间信息变化，重建隧道")
+            if not self._port_free(lp) or self._local_port_occupied(lp):
+                alt = self._pick_free_port()
+                if not alt or self._local_port_occupied(alt) or not self._port_free(alt):
+                    alt = self._find_free_local_port(lp)
+                lp = alt or lp
+                self._guest_autofill_guard = True
+                try:
+                    self.guest_local.value = str(lp)
+                finally:
+                    self._guest_autofill_guard = False
+                self._guest_local_manual = True
+                self.settings["guest_local_manual"] = True
+                self.log("本机代理端口被占用，改用 {}".format(lp))
+            sig = ("guest", uid, int(hp), int(lp), pair)
         self.settings.update({"guest_uid": uid, "guest_port": hp, "guest_local": lp,
                               "guest_local_manual": bool(self._guest_local_manual)})
         self._save_settings()
@@ -8618,16 +9129,36 @@ class ModAlignModule:
         pp = self._pick_free_port()
         if pp:
             args += ["-publicipport", str(pp)]
-        self._status("正在启动隧道…", C["orange"])
-        self._stage_detail(title="阶段 2 · 交换好友清单",
-                           info="正在启动 OpenP2P 隧道（加入方）…",
-                           action="等待 openp2p 登录", pct=None, update=True)
-        self.log("启动 openp2p（加入方）：" + " ".join(
-            [a if a != self._token else "<token>" for a in args]))
-        _check_cancel(self._cancel_evt)
-        self._tunnel.start(args)
+        if reuse:
+            self._status("正在复用已预热的隧道…", C["orange"])
+            self._stage_detail(title="阶段 2 · 交换好友清单",
+                               info="已提前预热 OpenP2P 隧道（本机代理端口 {}），正在完成打洞/复用现有隧道…".format(lp),
+                               action="等待 openp2p 本地代理监听", pct=None, update=True)
+            self.log("复用已预热的 OpenP2P 隧道（PID {}，代理端口 {}），不重复启动".format(
+                self._tunnel_pid() or "-", lp))
+        else:
+            self._status("正在启动隧道…", C["orange"])
+            self._stage_detail(title="阶段 2 · 交换好友清单",
+                               info="正在启动 OpenP2P 隧道（加入方）…",
+                               action="等待 openp2p 登录", pct=None, update=True)
+            self.log("启动 openp2p（加入方）：" + " ".join(
+                [a if a != self._token else "<token>" for a in args]))
+            _check_cancel(self._cancel_evt)
+            self._start_tunnel_args(args)
         self.log("等待 openp2p 本地代理监听…（PID {}）".format(self._tunnel_pid()))
-        self._wait_tunnel_ready("guest")
+        try:
+            self._wait_tunnel_ready("guest")
+        except Exception:
+            if (reuse and not bool(getattr(self._tunnel, "running", False))
+                    and not self._cancel_evt.is_set() and not self._closing):
+                self.log("预热的 OpenP2P 隧道已退出，重新启动隧道…")
+                self._stop_tunnel("预热隧道不可用")
+                _check_cancel(self._cancel_evt)
+                self._start_tunnel_args(args)
+                self._wait_tunnel_ready("guest")
+            else:
+                raise
+        self._tunnel_live_sig = ("guest", uid, int(hp), int(lp), pair)
         self._wait_override = "隧道已启动，正在通过隧道连接房主并交换清单…"
         self._status("正在通过隧道连接对方…", C["orange"])
         self._stage_detail(title="阶段 2 · 交换好友清单",
@@ -8635,7 +9166,8 @@ class ModAlignModule:
                            action="连上后校验配对码并交换清单", pct=None, update=True)
         _check_cancel(self._cancel_evt)
         peer = exchange_client(uid, lp, pair, self.manifest, self.log, timeout=120.0,
-                               on_event=self._on_exchange_event, cancel=self._cancel_evt)
+                               on_event=self._on_exchange_event, cancel=self._cancel_evt,
+                               handshake_timeout=HANDSHAKE_ATTEMPT_TIMEOUT)
         _check_cancel(self._cancel_evt)
         self.peer = peer
         n_peer = len(peer.get("activeOrder") or [])
@@ -8765,6 +9297,8 @@ class ModAlignModule:
         self._update_overview()
         self._refresh_wizard()
         self.page.update()
+        # 仅当界面切到确认阶段且隧道仍真实就绪时标记为可复用；否则同步阶段会自动重建
+        self._keep_tunnel_for_sync = bool(self._tunnel_live_matches(self._tunnel_live_sig))
 
     @staticmethod
     def _to_int(v, lo: int, hi: int):
@@ -8786,11 +9320,39 @@ class ModAlignModule:
         except OSError:
             return False
 
+    def _reset_after_disconnect(self) -> None:
+        """空闲停止/断开连接后清理对齐会话，回到房间信息表单，避免残留“已连接”状态。"""
+        self.result = None
+        self.peer = None
+        self.sync_plan = None
+        self.sync_result = None
+        self._peer_overview = None
+        self._sync_error = ""
+        self._wizard_phase = "prep"
+        self._wait_override = "已断开对齐房间连接；可修改房间信息后重新连接。"
+        self._plan_details_expanded = False
+        self._sync_debug_expanded = False
+        self._result_details_expanded = False
+        try:
+            self.sync_result_view.value = ""
+            self.sync_result_box.visible = False
+            self._refresh_plan_panel(None)
+            self._refresh_verify_running()
+            self._refresh_direction_style()
+            self._clear_diff()
+            if self.mod_table is not None:
+                self.mod_table.clear()
+        except Exception:
+            pass
+
     def _on_stop(self) -> None:
-        """请求停止当前后台任务：置取消信号 + 杀掉本模块隧道进程。
+        """请求停止当前后台任务或断开已保留的对齐连接：置取消信号 + 杀掉本模块隧道进程。
         后台线程在安全点（扫描/等待连接/收发分片/比对）收到信号后退出并调用 _end_task 复位界面。
         幂等：快速重复点击安全，不重复写日志、不抛异常。"""
         first = not self._cancel_evt.is_set()
+        self._cancel_prewarm()
+        had_tunnel = (self._tunnel_live_matches(self._tunnel_live_sig)
+                      or bool(getattr(self._tunnel, "running", False)))
         self._cancel_evt.set()
         try:
             self._sync_reject_evt.set()
@@ -8828,6 +9390,10 @@ class ModAlignModule:
             self._status("已停止", self.C["text2"])
         if first and active:
             self.log("用户手动停止")
+        if first and not active and had_tunnel:
+            self._reset_after_disconnect()
+            self.log("用户手动停止：已关闭对齐房间连接并结束 OpenP2P 隧道")
+            self._status("已停止", self.C["text2"])
         try:
             self._refresh_action_state()
             self._refresh_wizard()
@@ -8849,6 +9415,23 @@ class ModAlignModule:
 
     def set_visible(self, vis: bool) -> None:
         self.container.visible = vis
+        if not vis:
+            # 离开 Mod 管理页面时彻底停止后台任务/保留隧道，避免端口和 OpenP2P 进程残留
+            self._cancel_prewarm()
+            try:
+                if self._busy:
+                    self._on_stop()
+                elif (self._tunnel_live_matches(self._tunnel_live_sig)
+                      or bool(getattr(self._tunnel, "running", False))):
+                    self._stop_tunnel("离开 Mod 管理页面")
+                    if self._page_mode == "sync":
+                        self._reset_after_disconnect()
+                    self._refresh_action_state()
+                    self._refresh_wizard()
+            except Exception:
+                pass
+        else:
+            self._schedule_prewarm_tunnel(0.35)
         try:
             self.page.update()
         except Exception:
@@ -9113,6 +9696,7 @@ class ModAlignModule:
         except Exception:
             pass
         self._refresh_port_hints()
+        self._schedule_prewarm_tunnel(0.7)
         try:
             self.page.update()
         except Exception:
@@ -9125,6 +9709,7 @@ class ModAlignModule:
         except Exception:
             pass
         self._guest_pair_manual = bool(str(self.guest_pair.value or "").strip())
+        self._schedule_prewarm_tunnel(0.9)
 
     def _on_guest_uid_change(self, e=None) -> None:
         try:
@@ -9133,6 +9718,7 @@ class ModAlignModule:
         except Exception:
             pass
         self._guest_uid_manual = bool(str(self.guest_uid.value or "").strip())
+        self._schedule_prewarm_tunnel(0.9)
 
     def _on_guest_port_change(self, e=None) -> None:
         try:
@@ -9144,6 +9730,7 @@ class ModAlignModule:
         if not self._guest_local_manual:
             self._apply_guest_autofill(force=True)
         self._refresh_port_hints()
+        self._schedule_prewarm_tunnel(0.9)
         try:
             self.page.update()
         except Exception:
@@ -9166,6 +9753,7 @@ class ModAlignModule:
         if changed:
             self._save_settings()
         self._refresh_port_hints()
+        self._schedule_prewarm_tunnel(0.8)
         try:
             self.page.update()
         except Exception:
@@ -9199,6 +9787,7 @@ class ModAlignModule:
         self.settings["guest_local"] = self._to_int(host_raw, 1, 65535) or host_raw
         self._save_settings()
         self._refresh_port_hints()
+        self._schedule_prewarm_tunnel(0.1)
         try:
             self.page.update()
         except Exception:
@@ -9220,6 +9809,7 @@ class ModAlignModule:
         self.settings["guest_local"] = p
         self._save_settings()
         self._refresh_port_hints()
+        self._schedule_prewarm_tunnel(0.1)
         self._toast("已改用空闲本机端口 {}".format(p))
         try:
             self.page.update()
@@ -9395,6 +9985,7 @@ class ModAlignModule:
             })
             self._save_settings()
             self._refresh_port_hints()
+            self._schedule_prewarm_tunnel(0.05)
             summary = ("已粘贴房间信息：配对码 {}，房主 UID {}，房主游戏端口 {}，本机端口 {}。"
                        "请检查信息无误后再点击加入。").format(
                 str(self.guest_pair.value or "").strip().upper(),
@@ -9451,6 +10042,9 @@ class ModAlignModule:
             return
         if key not in ("host", "guest"):
             return
+        self._cancel_prewarm()
+        if self._tunnel_live_matches(self._tunnel_live_sig) or bool(getattr(self._tunnel, "running", False)):
+            self._stop_tunnel("重新进入对齐房间")
         # 进入连接表单前清理上一次连接残留，避免显示过期的「已连接」
         self.result = None
         self.peer = None
@@ -9513,6 +10107,9 @@ class ModAlignModule:
         if self._busy:
             self._toast("任务进行中，请先取消或等待完成后再返回 Mod 管理")
             return
+        self._cancel_prewarm()
+        if self._tunnel_live_matches(self._tunnel_live_sig) or bool(getattr(self._tunnel, "running", False)):
+            self._stop_tunnel("返回 Mod 管理")
         self._page_mode = "local"
         self._refresh_wizard()
         self._update_overview()
@@ -9525,6 +10122,9 @@ class ModAlignModule:
         if self._busy:
             self._toast("任务进行中，请先取消当前任务")
             return
+        self._cancel_prewarm()
+        if self._tunnel_live_matches(self._tunnel_live_sig) or bool(getattr(self._tunnel, "running", False)):
+            self._stop_tunnel("返回对齐入口")
         self._page_mode = "sync"
         self._collab_mode = ""
         self.result = None
@@ -9655,6 +10255,7 @@ class ModAlignModule:
 
     def shutdown(self) -> None:
         self._closing = True
+        self._cancel_prewarm()
         # 退出时通知后台任务取消，并等待它安全收尾（不阻塞应用退出太久）
         self._cancel_evt.set()
         try:

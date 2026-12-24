@@ -13,104 +13,107 @@ V4.3 视觉规范：
 """
 
 import flet as ft
+import theme_styles as TS
 
 FONT_MONO = "Consolas"
 FONT_UI = "Microsoft YaHei UI"
 
-# ---------------------------------------------------------------- 颜色令牌（双主题）
-LIGHT = {
-    "bg": "#F3F1ED",
-    "sidebar": "#ECEAE5",
-    "card": "#FCFBF9",
-    "panel": "#FCFBF9",
-    "card_border": "#DEDBD5",
-    "divider": "#E3E0DA",
-    "line": "#DEDBD5",
-    "line_strong": "#C7C2BA",
-    "inner": "#ECEAE5",
-    "panel2": "#ECEAE5",
-    "control": "#FFFFFF",
-    "control_hover": "#F2F0EC",
-    "control_pressed": "#E5E2DC",
-    "control_disabled": "#EDEBE6",
-    "hover_fill": "#E3E0D9",
-    "seg_active": "#DCD8D0",
-    "text": "#242424",
-    "text2": "#666666",
-    "text3": "#8A8680",
-    "primary": "#2F6FE4",
-    "primary_hover": "#4A83ED",
-    "primary_pressed": "#2459C2",
-    "primary_soft": "#E8F0FE",
-    "primary_line": "#A8C1F5",
-    "accent_text": "#1F54B8",
-    "orange": "#9A6700",
-    "orange_soft": "#FFF3D6",
-    "red": "#C93B33",
-    "red_soft": "#FCE9E7",
-    "green": "#1F7A4A",
-    "green_soft": "#E6F4EC",
-    "gray_soft": "#E7E4DE",
-    "log_bg": "#F1EFEA",
-    "log_text": "#4D4A45",
+
+# ---------------------------------------------------------------- 颜色令牌（三风格 × 双主题）
+class _ThemeColor(str):
+    """带语义键的色值：字符串行为不变，便于同色不同角色的控件精确换色"""
+    key = ""
+
+
+class _LockedColor(str):
+    """固定展示色（如设置页风格预览）：不参与主题换色"""
+    locked = True
+
+
+def locked_color(hexv) -> str:
+    return _LockedColor(str(hexv))
+
+
+def _keyed_palette(raw: dict) -> dict:
+    out = {}
+    for k, v in raw.items():
+        c = _ThemeColor(v)
+        c.key = k
+        out[k] = c
+    return out
+
+
+_STYLE_PALETTES = {
+    s: {m: _keyed_palette(TS.PALETTES[s][m]) for m in ("light", "dark")}
+    for s in TS.STYLE_ORDER
 }
 
-DARK = {
-    "bg": "#17181A",
-    "sidebar": "#1C1E21",
-    "card": "#212326",
-    "panel": "#212326",
-    "card_border": "#383B40",
-    "divider": "#303338",
-    "line": "#34373C",
-    "line_strong": "#41454B",
-    "inner": "#292C30",
-    "panel2": "#292C30",
-    "control": "#2F3338",
-    "control_hover": "#393E45",
-    "control_pressed": "#25282C",
-    "control_disabled": "#26292D",
-    "hover_fill": "#282B2F",
-    "seg_active": "#34383E",
-    "text": "#F0F0F0",
-    "text2": "#A0A0A0",
-    "text3": "#7D828A",
-    "primary": "#4C8DFF",
-    "primary_hover": "#6BA1FF",
-    "primary_pressed": "#3B77E0",
-    "primary_soft": "#1E2C44",
-    "primary_line": "#35527F",
-    "accent_text": "#B7D0FF",
-    "orange": "#D6A54B",
-    "orange_soft": "#322A1C",
-    "red": "#E8635B",
-    "red_soft": "#352020",
-    "green": "#49B675",
-    "green_soft": "#1C3126",
-    "gray_soft": "#2C3034",
-    "log_bg": "#131416",
-    "log_text": "#B9BDC3",
-}
-
+_STYLE = "glass"
+STYLE_ORDER = TS.STYLE_ORDER
+LIGHT = _STYLE_PALETTES[_STYLE]["light"]
+DARK = _STYLE_PALETTES[_STYLE]["dark"]
 PALETTES = {"light": LIGHT, "dark": DARK}
 _THEME = "dark"
 
 
+def get_style() -> str:
+    """当前全局主题风格：glass / minimal / slate"""
+    return _STYLE
+
+
+def normalize_style(style) -> str:
+    return TS.normalize_style(style)
+
+
+def style_label(style=None) -> str:
+    s = TS.normalize_style(style if style is not None else _STYLE)
+    return TS.STYLE_LABELS.get(s, s)
+
+
+def style_desc(style=None) -> str:
+    s = TS.normalize_style(style if style is not None else _STYLE)
+    return TS.STYLE_DESCS.get(s, "")
+
+
+def style_swatches(style=None) -> list:
+    return TS.preview_swatches(style if style is not None else _STYLE)
+
+
+def style_options() -> list:
+    return list(TS.STYLE_ORDER)
+
+
 def get_theme() -> str:
-    """当前全局主题：light / dark"""
+    """当前全局明暗模式：light / dark"""
     return _THEME
 
 
-def palette(mode: str = None) -> dict:
-    """返回指定主题的色板（返回原字典引用，调用方不要修改）"""
-    return PALETTES.get(mode or _THEME, DARK)
+def palette(mode: str = None, style: str = None) -> dict:
+    """返回指定风格与明暗模式的色板（返回原字典引用，调用方不要修改）"""
+    s = TS.normalize_style(style if style is not None else _STYLE)
+    m = str(mode or _THEME).strip().lower()
+    pair = _STYLE_PALETTES[s]
+    return pair.get(m, pair["dark"])
+
+
+def set_style(style: str) -> str:
+    """切换全局主题风格（只改主题状态；已有控件由 recolor_tree/restyle_tree 原地转换）"""
+    global _STYLE, LIGHT, DARK, PALETTES
+    s = TS.normalize_style(style)
+    _STYLE = s
+    pair = _STYLE_PALETTES[s]
+    LIGHT, DARK = pair["light"], pair["dark"]
+    PALETTES = {"light": LIGHT, "dark": DARK}
+    RADIUS.clear()
+    RADIUS.update(_radius_for_style(s))
+    return _STYLE
 
 
 def set_theme(mode: str) -> str:
-    """切换全局主题（只改主题状态；已有控件的颜色由 recolor_tree 原地转换）"""
+    """切换全局明暗模式（只改主题状态；已有控件的颜色由 recolor_tree 原地转换）"""
     global _THEME
     m = str(mode or "").strip().lower()
-    _THEME = m if m in PALETTES else "dark"
+    _THEME = m if m in ("light", "dark") else "dark"
     return _THEME
 
 
@@ -119,7 +122,22 @@ def _P() -> dict:
 
 
 # ---------------------------------------------------------------- 尺寸令牌
-RADIUS = {"panel": 10, "card": 10, "control": 8, "small": 6}
+class _Radius(int):
+    """带语义角色的圆角值，支持风格切换时只更新由 RADIUS 派生的控件"""
+    role = ""
+
+    def __new__(cls, value, role=""):
+        obj = int.__new__(cls, int(value))
+        obj.role = role
+        return obj
+
+
+def _radius_for_style(style: str) -> dict:
+    raw = TS.radii(style)
+    return {k: _Radius(v, k) for k, v in raw.items()}
+
+
+RADIUS = _radius_for_style(_STYLE)
 
 FS = {
     "title": 20,
@@ -296,8 +314,8 @@ def primary_button(text, icon=None, on_click=None, disabled=False, height=H_BTN,
     b.style = ft.ButtonStyle(
         bgcolor=_states(C["primary"], C["primary_hover"], C["primary_pressed"],
                         C["control_disabled"]),
-        color=_states("#FFFFFF", "#FFFFFF", "#FFFFFF", C["text3"]),
-        icon_color=_states("#FFFFFF", "#FFFFFF", "#FFFFFF", C["text3"]),
+        color=_states(C["primary_ink"], C["primary_ink"], C["primary_ink"], C["text3"]),
+        icon_color=_states(C["primary_ink"], C["primary_ink"], C["primary_ink"], C["text3"]),
         overlay_color={CS.DEFAULT: "#00000000"},
         elevation={CS.DEFAULT: 0},
         padding={CS.DEFAULT: ft.padding.symmetric(0, 14)},
@@ -362,7 +380,7 @@ def icon_button(icon, on_click=None, tooltip="", color=None, size=17, disabled=F
         bgcolor=_states(bg or "#00000000", hover or C["control_hover"], C["control_hover"],
                         "#00000000"),
         overlay_color={CS.DEFAULT: "#00000000"},
-        shape={CS.DEFAULT: ft.RoundedRectangleBorder(radius=7)},
+        shape={CS.DEFAULT: ft.RoundedRectangleBorder(radius=RADIUS["small"])},
     )
     return b
 
@@ -507,7 +525,7 @@ def checkbox(label, value=False, on_change=None):
     return ft.Checkbox(
         label=label, value=value, on_change=on_change,
         label_style=ft.TextStyle(size=12.5, color=C["text2"]),
-        active_color=C["primary"], check_color="#FFFFFF",
+        active_color=C["primary"], check_color=C["primary_ink"],
         fill_color={CS.DEFAULT: C["control"], CS.SELECTED: C["primary"]},
         hover_color=C["hover_fill"], splash_radius=16,
         visual_density=ft.VisualDensity.COMPACT,
@@ -520,7 +538,7 @@ def toggle_switch(label, value=False, on_change=None):
     return ft.Switch(
         label=label, value=value, on_change=on_change,
         label_style=ft.TextStyle(size=12.5, color=C["text2"]),
-        active_color="#FFFFFF", active_track_color=C["primary"],
+        active_color=C["primary_ink"], active_track_color=C["primary"],
         inactive_thumb_color=C["text3"], inactive_track_color=C["control"],
         track_outline_color=C["line_strong"], track_outline_width=1,
         splash_radius=16, overlay_color=C["hover_fill"],
@@ -576,7 +594,7 @@ def make_segment(label, icon=None):
                        vertical_alignment=ft.CrossAxisAlignment.CENTER),
         padding=ft.padding.symmetric(0, 14),
         height=32,
-        border_radius=7,
+        border_radius=RADIUS["small"],
         bgcolor="#00000000",
         ink=True,
     )
@@ -606,7 +624,7 @@ def segment_group(items, spacing=2):
         content=ft.Row(items, spacing=spacing, tight=True,
                        vertical_alignment=ft.CrossAxisAlignment.CENTER),
         bgcolor=C["panel2"],
-        border_radius=9,
+        border_radius=RADIUS["control"],
         padding=3,
     )
 
@@ -658,14 +676,14 @@ def snack(message, bg=None):
 
 def _scheme(C):
     return ft.ColorScheme(
-        primary=C["primary"], on_primary="#FFFFFF",
+        primary=C["primary"], on_primary=C["primary_ink"],
         surface=C["bg"], on_surface=C["text"],
         secondary=C["text2"],
     )
 
 
 def apply_page_theme(page, mode: str = None):
-    """统一页面主题：按当前主题设置 Flet 原生主题、窗口背景与系统控件配色"""
+    """统一页面主题：按当前风格与明暗模式设置 Flet 原生主题、窗口背景与系统控件配色"""
     if mode is not None:
         set_theme(mode)
     C = _P()
@@ -717,20 +735,27 @@ def _theme_mapping(old_palette: dict, new_palette: dict) -> dict:
     return m
 
 
-def _map_color_value(v, mapping: dict):
+def _map_color_value(v, mapping: dict, new_palette: dict = None):
     if isinstance(v, str):
-        return mapping.get(v.strip().lower(), v)
+        if getattr(v, "locked", False):
+            return v
+        # 色板生成的色值携带语义键：同色不同角色（如极简白浅色的文字/主色）也能精准换色
+        key = getattr(v, "key", None)
+        if key and new_palette is not None and key in new_palette:
+            return new_palette[key]
+        mapped = mapping.get(v.strip().lower())
+        return mapped if mapped is not None else v
     if isinstance(v, dict):
         for k in list(v.keys()):
-            v[k] = _map_color_value(v[k], mapping)
+            v[k] = _map_color_value(v[k], mapping, new_palette)
         return v
     if isinstance(v, (list, tuple)):
-        return type(v)(_map_color_value(x, mapping) for x in v)
+        return type(v)(_map_color_value(x, mapping, new_palette) for x in v)
     tn = type(v).__name__
-    if tn == "BorderSide":
+    if tn in ("BorderSide", "TextStyle", "BoxShadow"):
         try:
             if getattr(v, "color", None):
-                v.color = mapping.get(str(v.color).lower(), v.color)
+                v.color = _map_color_value(v.color, mapping, new_palette)
         except Exception:
             pass
         return v
@@ -738,14 +763,7 @@ def _map_color_value(v, mapping: dict):
         for side_name in ("top", "bottom", "left", "right"):
             side = getattr(v, side_name, None)
             if side is not None:
-                _map_color_value(side, mapping)
-        return v
-    if tn == "TextStyle":
-        try:
-            if getattr(v, "color", None):
-                v.color = mapping.get(str(v.color).lower(), v.color)
-        except Exception:
-            pass
+                _map_color_value(side, mapping, new_palette)
         return v
     if tn == "ButtonStyle":
         for k in ("color", "bgcolor", "icon_color", "overlay_color", "shadow_color",
@@ -753,16 +771,9 @@ def _map_color_value(v, mapping: dict):
             try:
                 val = getattr(v, k, None)
                 if val is not None:
-                    setattr(v, k, _map_color_value(val, mapping))
+                    setattr(v, k, _map_color_value(val, mapping, new_palette))
             except Exception:
                 pass
-        return v
-    if tn == "BoxShadow":
-        try:
-            if getattr(v, "color", None):
-                v.color = mapping.get(str(v.color).lower(), v.color)
-        except Exception:
-            pass
         return v
     return v
 
@@ -808,7 +819,7 @@ def recolor_tree(roots, old_palette: dict, new_palette: dict) -> int:
                 continue
             if val is None:
                 continue
-            new_val = _map_color_value(val, mapping)
+            new_val = _map_color_value(val, mapping, new_palette)
             if new_val is not val or new_val != val:
                 try:
                     setattr(obj, attr, new_val)
@@ -822,7 +833,7 @@ def recolor_tree(roots, old_palette: dict, new_palette: dict) -> int:
                 continue
             if val is None:
                 continue
-            new_val = _map_color_value(val, mapping)
+            new_val = _map_color_value(val, mapping, new_palette)
             if new_val is not None:
                 try:
                     setattr(obj, attr, new_val)
@@ -832,6 +843,112 @@ def recolor_tree(roots, old_palette: dict, new_palette: dict) -> int:
         if touched:
             changed += 1
         # 遍历子控件：Flet 把属性存在私有/公有字段中，直接扫描对象字典值
+        try:
+            vals = list(vars(obj).values())
+        except Exception:
+            vals = []
+        for val in vals:
+            if isinstance(val, (str, int, float, bool, bytes, type(None))):
+                continue
+            if isinstance(val, (list, tuple, dict)):
+                walk(val, depth + 1)
+            elif hasattr(val, "_Control__attrs") or type(val).__module__.startswith("flet."):
+                walk(val, depth + 1)
+
+    for r in (roots if isinstance(roots, (list, tuple, set)) else [roots]):
+        walk(r)
+    return changed
+
+
+# ---------------------------------------------------------------- 主题风格原地换圆角（不重建页面）
+def _map_radius_value(v, new_radii: dict):
+    role = getattr(v, "role", None)
+    if role and role in new_radii:
+        nv = _Radius(new_radii[role], role)
+        return nv if int(v) != int(nv) else v
+    tn = type(v).__name__
+    if tn == "RoundedRectangleBorder":
+        r = getattr(v, "radius", None)
+        if r is not None:
+            nr = _map_radius_value(r, new_radii)
+            if nr is not r:
+                try:
+                    v.radius = nr
+                except Exception:
+                    pass
+        return v
+    if isinstance(v, dict):
+        for k in list(v.keys()):
+            v[k] = _map_radius_value(v[k], new_radii)
+        return v
+    if isinstance(v, (list, tuple)):
+        return type(v)(_map_radius_value(x, new_radii) for x in v)
+    return v
+
+
+def restyle_tree(roots, style: str) -> int:
+    """遍历已有控件树并原地更新由 RADIUS 派生的圆角，保留全部控件实例与状态。
+    固定像素绘制的圆点/图标等不使用 RADIUS 的控件保持不变。"""
+    targets = TS.radii(style)
+    seen = set()
+    changed = 0
+
+    def walk(obj, depth=0):
+        nonlocal changed
+        if obj is None or depth > 80:
+            return
+        oid = id(obj)
+        if oid in seen:
+            return
+        seen.add(oid)
+        if isinstance(obj, (list, tuple, set)):
+            for x in obj:
+                if isinstance(x, (str, int, float, bool, type(None))):
+                    continue
+                walk(x, depth + 1)
+            return
+        if isinstance(obj, dict):
+            for x in obj.values():
+                if isinstance(x, (str, int, float, bool, type(None))):
+                    continue
+                walk(x, depth + 1)
+            return
+        is_ctrl = hasattr(obj, "_Control__attrs") or type(obj).__module__.startswith("flet.")
+        if not is_ctrl:
+            return
+        touched = False
+        try:
+            cur = getattr(obj, "border_radius", None)
+            if cur is not None:
+                new_cur = _map_radius_value(cur, targets)
+                if new_cur is not cur:
+                    obj.border_radius = new_cur
+                    touched = True
+        except Exception:
+            pass
+        try:
+            cur = getattr(obj, "shape", None)
+            if cur is not None:
+                new_cur = _map_radius_value(cur, targets)
+                if new_cur is not cur:
+                    obj.shape = new_cur
+                    touched = True
+        except Exception:
+            pass
+        try:
+            st = getattr(obj, "style", None)
+            if type(st).__name__ == "ButtonStyle":
+                shp = getattr(st, "shape", None)
+                if shp is not None:
+                    new_shp = _map_radius_value(shp, targets)
+                    if new_shp is not shp:
+                        st.shape = new_shp
+                    obj.style = st
+                    touched = True
+        except Exception:
+            pass
+        if touched:
+            changed += 1
         try:
             vals = list(vars(obj).values())
         except Exception:

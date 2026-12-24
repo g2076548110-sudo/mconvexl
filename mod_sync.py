@@ -580,16 +580,24 @@ def _rec_corrupt_reason(m: dict) -> str:
     return ""
 
 
-def _primary_record(recs):
-    """主记录选择（仅用于计划选择提供方；不同来源的重复会在 duplicates 中单独报告）"""
+def _primary_record(recs, prefer_hash=""):
+    """主记录选择（仅用于计划选择提供方；不同来源的重复会在 duplicates 中单独报告）。
+    提供 prefer_hash 时优先选择与目标内容哈希一致的副本，避免已有正确副本又重复传输。"""
     order = {"workshop": 0, "mods": 1, "data": 2}
+    pool = [r for r in (recs or []) if isinstance(r, dict)]
+    valid = [r for r in pool if not _rec_corrupt_reason(r)]
+    pool = valid or pool
+    if prefer_hash:
+        matched = [r for r in pool if (r.get("contentHash") or "") == prefer_hash]
+        if matched:
+            pool = matched
 
     def key(r):
         return (0 if not _rec_corrupt_reason(r) else 1,
                 order.get(r.get("src"), 9),
                 str(r.get("folder") or ""),
                 str(r.get("key") or ""))
-    return sorted(recs, key=key)[0]
+    return sorted(pool, key=key)[0]
 
 
 def _active_list(man: dict) -> list:
@@ -843,7 +851,9 @@ def build_plan(host_man: dict, guest_man: dict, policy: str = "auto",
             o_valid = g_valid if target_side == "host" else h_valid
             t_any = h_recs if target_side == "host" else g_recs
             t_rec = _primary_record(t_valid) if t_valid else None
-            o_rec = _primary_record(o_valid) if o_valid else None
+            o_rec = (_primary_record(o_valid, prefer_hash=(t_rec.get("contentHash") or ""))
+                     if (o_valid and t_rec is not None)
+                     else (_primary_record(o_valid) if o_valid else None))
             if t_rec is None:
                 if o_rec is not None:
                     add_op("replace" if t_any else "install", "missing", pkg, o_rec, non_target_side,
@@ -864,10 +874,11 @@ def build_plan(host_man: dict, guest_man: dict, policy: str = "auto",
                             "guest": [{"src": x.get("src"), "folder": x.get("folder"), "hash": ""}
                                       for x in (g_disabled.get(pkg) or [])],
                         })
-                        unresolved.append({
-                            "kind": "duplicate", "pkg": pkg, "name": label(pkg),
-                            "reason": "接收端存在多个已安装但未启用的同 PackageId 目录，无法确定要启用的副本",
-                        })
+                        # 多个未启用副本不再阻断：按安装操作由目标副本统一覆盖，
+                        # 自动配置阶段会保留新副本并将旧副本完整备份后移出扫描目录。
+                        add_op("install", "missing", pkg, t_rec, target_side,
+                               "{}：接收端存在多个已安装但未启用的同 ID 副本，由{}提供目标版本统一覆盖并自动整理".format(
+                                   POLICY_LABEL.get(policy, policy), target_label))
                         continue
                     dis = dis_recs[0]
                     preinstalled.append({
@@ -4455,6 +4466,8 @@ def _post_sync(con, side, plan, ops_results, local_man, peer_man, ctx, emit, sta
         "unprocessed_count": int(cfg.get("unprocessed_count") or 0),
         "failed_items": list(cfg.get("failed_items") or []),
         "pending_items": list(cfg.get("pending_items") or []),
+        "auto_resolved": list(cfg.get("auto_resolved") or []),
+        "auto_resolved_count": len(cfg.get("auto_resolved") or []),
         "config_order": list(cfg.get("order") or []),
         "order_target": (plan.get("order") or {}).get("target") or [],
         "config_validation": cfg.get("validation") or {},

@@ -2,7 +2,7 @@
 
 MCON（MCOn-line）是一款面向 Windows 的游戏联机辅助工具，当前支持 **游戏联机连接** 与 **《RimWorld》（环世界）Mod 同步 / Mod 对齐**。
 
-当前版本：**v4.6**
+当前版本：**v4.7**
 
 > 后续可以扩展其他游戏的 Mod 同步与对齐支持；目前除已列出的功能外，其他游戏的专用 Mod 同步 / 对齐尚未实现。
 
@@ -29,13 +29,14 @@ MCON（MCOn-line）是一款面向 Windows 的游戏联机辅助工具，当前�
 
 - 扫描并对比双方 Mod 的启用集合、版本、文件指纹、加载顺序、依赖关系和安装完整性。
 - 提供 Mod 清单表格、差异详情和同步方案汇总。
+- 对齐前扫描发现重复 PackageId 时支持「自动解决重复项」：先完整备份多余副本再移出扫描目录，并自动重新扫描验证；支持超长路径备份。
 - 可生成 TXT / HTML 检查报告。
 - 在双方都确认方案前不改动 Mod 文件或 `ModsConfig.xml`。
 
 ### 4. 其他界面功能
 
 - 内置「使用教程」：包含《我的世界》Java 版联机教程和《RimWorld》Mod 同步 / 对齐教程。
-- 支持浅色 / 深色主题切换。
+- 支持「玻璃质感 / 极简白 / 青石 Slate」三套主题风格与浅色 / 深色模式切换。
 - 支持通过 EXE 同目录的 `ui.json` 覆盖界面尺寸与文案参数（可选）。
 
 ## 下载与运行
@@ -140,6 +141,7 @@ python -m PyInstaller -F -w -i icon.ico main.py --add-data "openp2p.exe;." --add
 | `tutorials.py` | 内置教程数据（《我的世界》Java 版、Mod 同步 / 对齐） |
 | `tutorial_ui.py` | 教程界面渲染 |
 | `ui_kit.py` | 界面设计令牌、主题与通用控件 |
+| `theme_styles.py` | 三套主题风格 × 浅色 / 深色的色板、圆角与预览色定义 |
 | `win_titlebar.py` | Windows 原生标题栏深色 / 浅色适配 |
 | `ui.json` | 可选的界面参数覆盖文件 |
 | `openp2p.exe` | 随程序分发和打包的 OpenP2P 运行时 |

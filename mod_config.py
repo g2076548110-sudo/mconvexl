@@ -560,17 +560,18 @@ def _merge_meta(dst, src):
 
 
 def collect_meta(man):
-    """合并 mods 与 installedMods 的元数据（含未启用已安装 Mod 的依赖等）。"""
+    """合并 mods 与 installedMods 的元数据（同 PackageId 多副本时确定性选出主记录）。"""
     out = {}
-    for m in (man.get("mods") or {}).values():
-        pkg = _lower(m.get("pkg"))
-        if not pkg:
+    by_mods = _pkg_dir_records(man or {}, only_mods=True)
+    for pkg, recs in by_mods.items():
+        best = select_package_record(recs)
+        if best is None:
             continue
         d = out.setdefault(pkg, {"pkg": pkg})
-        _merge_meta(d, m)
-        if m.get("valid", True) and not m.get("missingDir") and not m.get("missingAbout"):
-            d.setdefault("present", True)
-    for x in man.get("installedMods") or []:
+        _merge_meta(d, best)
+        if _rec_ok(best):
+            d["present"] = True
+    for x in (man or {}).get("installedMods") or []:
         pkg = _lower(x.get("pkg"))
         if not pkg or not x.get("valid", True):
             continue
@@ -583,7 +584,8 @@ def collect_meta(man):
                 d[k] = list(x[k]) if isinstance(x[k], list) else x[k]
         d.setdefault("valid", True)
         d["enabled"] = bool(x.get("enabled"))
-        d.setdefault("present", True)
+        if _rec_ok(x):
+            d.setdefault("present", True)
     return out
 
 
@@ -601,6 +603,245 @@ def _rec_ok(rec):
         if (f.get("sha") or "") == "ERR" or (f.get("h") or "") == "ERR":
             return False
     return True
+
+
+def _rec_rank(rec):
+    """同 PackageId 多副本的确定性优先级：有效 > workshop > mods > data > 目录名。"""
+    order = {"workshop": 0, "mods": 1, "data": 2}
+    return (0 if _rec_ok(rec) else 1,
+            order.get(rec.get("src"), 9),
+            str(rec.get("folder") or ""),
+            str(rec.get("key") or ""),
+            str(rec.get("path") or "").lower())
+
+
+def select_package_record(records, want_hash=""):
+    """在多个同 PackageId 副本里选主记录；提供 want_hash 时优先与目标内容一致的副本。"""
+    recs = [r for r in (records or []) if isinstance(r, dict)]
+    if not recs:
+        return None
+    pool = [r for r in recs if _rec_ok(r)] or recs
+    if want_hash:
+        matched = [r for r in pool if (r.get("contentHash") or "") == want_hash]
+        if matched:
+            pool = matched
+    return sorted(pool, key=_rec_rank)[0]
+
+
+def _pkg_dir_records(man, only_mods=False):
+    """按 PackageId 聚合全部物理副本（mods + installedMods，按目录去重，不合并内容）。"""
+    out = {}
+    seen = set()
+    sources = [(man.get("mods") or {}).values()]
+    if not only_mods:
+        sources.append(man.get("installedMods") or [])
+    for seq in sources:
+        for m in seq:
+            if not isinstance(m, dict):
+                continue
+            pkg = _lower(m.get("pkg"))
+            path = str(m.get("path") or "").strip()
+            if not pkg:
+                continue
+            if path:
+                pk = os.path.normcase(os.path.normpath(os.path.abspath(path)))
+            else:
+                pk = "key:" + str(m.get("key") or id(m))
+            key = (pkg, pk)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.setdefault(pkg, []).append(m)
+    return out
+
+
+def _mod_roots_for_manifest(man):
+    paths = (man or {}).get("paths") or {}
+    roots = []
+
+    def _add(p):
+        if not p:
+            return
+        try:
+            roots.append(os.path.normcase(os.path.normpath(os.path.abspath(p))))
+        except Exception:
+            pass
+
+    _add(paths.get("workshop"))
+    for x in paths.get("workshop_extra") or []:
+        _add(x)
+    _add(paths.get("mods"))
+    for x in paths.get("mods_extra") or []:
+        _add(x)
+    gd = paths.get("game_dir")
+    if gd:
+        _add(os.path.join(gd, "Mods"))
+    return roots
+
+
+def _safe_removable_mod_dir(path, roots):
+    """只允许移出明确位于 Mod 扫描根目录下、且带 About.xml 的 Mod 子目录。"""
+    if not path:
+        return False
+    try:
+        ap = os.path.normpath(os.path.abspath(path))
+    except Exception:
+        return False
+    if not os.path.isdir(ap):
+        return False
+    low = os.path.normcase(ap)
+    inside = False
+    for r in roots:
+        if low != r and low.startswith(r.rstrip("\\/") + os.sep):
+            inside = True
+            break
+    if not inside:
+        return False
+    return (os.path.isfile(os.path.join(ap, "About", "About.xml"))
+            or os.path.isfile(os.path.join(ap, "About.xml")))
+
+
+def _fs_long_path(path):
+    """Windows 下为超长路径补 \\\\?\\ 前缀，绕过 260 字符 MAX_PATH 限制。"""
+    if os.name != "nt" or not path:
+        return path
+    try:
+        p = os.path.abspath(str(path))
+    except Exception:
+        p = str(path)
+    if p.startswith("\\\\?\\"):
+        return p
+    if p.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + p[2:]
+    return "\\\\?\\" + p.replace("/", "\\")
+
+
+def _brief_fs_error(exc):
+    """把 copytree/rmtree 的大量文件错误压成简短可读提示。"""
+    try:
+        if isinstance(exc, shutil.Error):
+            items = exc.args[0] if exc.args else []
+            if isinstance(items, list) and items:
+                first = items[0]
+                why = str(first[2]) if isinstance(first, (list, tuple)) and len(first) >= 3 else str(exc)
+                if len(items) > 1:
+                    why += "（另有 {} 个文件失败）".format(len(items) - 1)
+                return why[:240]
+    except Exception:
+        pass
+    return str(exc)[:240]
+
+
+def _auto_resolve_duplicate_copies(local_man, target_meta, target_base, skip_pkgs,
+                                   op_dest_by_pkg, backup_dir, cancel=None):
+    """自动处理同 PackageId 多副本：只保留与目标环境一致的一份，其余完整备份后移出扫描目录。
+
+    返回 (resolved, errors)。resolved 记录已自动处理的 Mod 与备份位置；errors 记录无法安全处理的具体原因。
+    """
+    resolved = []
+    errors = []
+    by_pkg = _pkg_dir_records(local_man or {})
+    roots = _mod_roots_for_manifest(local_man or {})
+    for raw_pkg in target_base or []:
+        _check_cancel(cancel)
+        p = _lower(raw_pkg)
+        if not p or p in skip_pkgs or MA.is_official_dlc(p):
+            continue
+        recs = by_pkg.get(p) or []
+        dir_recs = []
+        seen = set()
+        for r in recs:
+            rp = str(r.get("path") or "").strip()
+            if not rp or not os.path.isdir(rp):
+                continue
+            rk = os.path.normcase(os.path.normpath(os.path.abspath(rp)))
+            if rk in seen:
+                continue
+            seen.add(rk)
+            dir_recs.append((rk, r))
+        dest = str(op_dest_by_pkg.get(p) or "").strip()
+        dest_key = os.path.normcase(os.path.normpath(os.path.abspath(dest))) if dest else ""
+        if dest_key and os.path.isdir(dest_key) and dest_key not in seen:
+            seen.add(dest_key)
+            dir_recs.append((dest_key, None))
+        if len(dir_recs) <= 1:
+            continue
+        keeper_key = ""
+        why = ""
+        if dest_key and os.path.isdir(dest_key):
+            keeper_key = dest_key
+            why = "保留本次同步写入的目标副本"
+        else:
+            want_hash = str((target_meta.get(p) or {}).get("contentHash") or "")
+            valid = [r for _, r in dir_recs if r is not None and _rec_ok(r)]
+            if want_hash:
+                matched = [r for r in valid if (r.get("contentHash") or "") == want_hash]
+            else:
+                matched = valid
+            if not matched:
+                # 没有与目标内容一致的本地副本：交给传输替换或后续校验明确报告，不能盲目删除
+                continue
+            keeper = select_package_record(matched, want_hash)
+            keeper_key = os.path.normcase(os.path.normpath(
+                os.path.abspath(str(keeper.get("path") or ""))))
+            why = "保留与目标环境内容一致的副本"
+        extras = [(k, r) for k, r in dir_recs if k != keeper_key]
+        if not extras:
+            continue
+        unsafe = []
+        for k, r in extras:
+            ep = str((r or {}).get("path") or k)
+            if not _safe_removable_mod_dir(ep, roots):
+                unsafe.append(ep)
+        if unsafe:
+            errors.append({
+                "pkg": p,
+                "reason": "重复 PackageId 自动处理失败：多余副本不在可安全整理的 Mod 目录中（{}）".format(
+                    "、".join(unsafe[:2])),
+            })
+            continue
+        safe_pkg = re.sub(r"[^A-Za-z0-9_.-]", "_", p)[:80] or "mod"
+        removed = []
+        backups = []
+        failed_reason = ""
+        for k, r in extras:
+            _check_cancel(cancel)
+            ep = str((r or {}).get("path") or k)
+            folder = os.path.basename(ep.rstrip("\\/")) or "mod"
+            bdest = os.path.join(backup_dir, safe_pkg, folder)
+            n = 1
+            while os.path.exists(_fs_long_path(bdest)):
+                bdest = os.path.join(backup_dir, safe_pkg, "{}_{}".format(folder, n))
+                n += 1
+            copied = False
+            try:
+                os.makedirs(_fs_long_path(os.path.dirname(bdest)), exist_ok=True)
+                shutil.copytree(_fs_long_path(ep), _fs_long_path(bdest))
+                copied = True
+                backups.append(bdest)
+                shutil.rmtree(_fs_long_path(ep))
+                removed.append(ep)
+            except Exception as e:
+                if not copied:
+                    try:
+                        shutil.rmtree(_fs_long_path(bdest), ignore_errors=True)
+                    except Exception:
+                        pass
+                failed_reason = "重复 PackageId 自动处理失败：移出多余副本 {} 失败（{}）".format(
+                    ep, _brief_fs_error(e))
+                break
+        if failed_reason:
+            errors.append({"pkg": p, "reason": failed_reason})
+        else:
+            resolved.append({
+                "pkg": p,
+                "name": str((target_meta.get(p) or {}).get("name") or p),
+                "kept": keeper_key,
+                "removed": removed,
+                "backup": backups,
+                "reason": why + "，多余副本已完整备份并移出 Mod 扫描目录",
+            })
+    return resolved, errors
 
 
 def _deps_of(rec):
@@ -922,6 +1163,7 @@ def auto_configure(plan, side, local_man, peer_man, ops_results, ctx,
         "failed_count": 0, "unprocessed_count": 0, "pending_count": 0,
         "failed_items": [], "pending_items": [], "skipped_items": [],
         "compat_warnings": [], "notes": [], "validation": {}, "recovered": None,
+        "auto_resolved": [],
     }
     failed = {}
     pending = []
@@ -1062,11 +1304,9 @@ def auto_configure(plan, side, local_man, peer_man, ops_results, ctx,
         if len(xs) > 1:
             local_dup.add(p)
     dup_targets = [p for p in target_base if p in target_dup or p in local_dup]
-    # 重复 PackageId 只让对应 Mod 失败（及其依赖方在后续迭代中失败），
-    # 不再把其余无关 Mod 全部标为未执行。
-    for p in dup_targets:
-        add_fail(p, "重复 PackageId：存在多个同 ID Mod 目录，无法安全自动启用",
-                 retryable=False, kind="duplicate")
+    if dup_targets:
+        logf("[mod-config] 检测到 {} 个目标 Mod 存在同 PackageId 多副本，将在校验与同步阶段自动选择正确副本并整理多余副本：{}".format(
+            len(dup_targets), "、".join(dup_targets)))
     if global_abort:
         for p in target_base:
             add_pending(p, "未执行：双方实际游戏版本不一致（与 Mod 标注的支持版本无关）")
@@ -1077,9 +1317,10 @@ def auto_configure(plan, side, local_man, peer_man, ops_results, ctx,
         p = _lower(pkg)
         return bool(p) and any(k[0] == p for k in failed)
 
-    # 计划中已明确的未解决冲突 / 重复 / 循环 / 官方内容问题：不写入可能破坏原配置的变更；
+    # 计划中已明确的未解决冲突 / 循环 / 官方内容问题：不写入可能破坏原配置的变更；
+    # 重复 PackageId 改为自动整理副本并给出中性提示，不再阻断或计为失败；
     # 官方 DLC 差异已转为信息项，不在这里阻断或计为失败。
-    abort_kinds = ("conflict", "duplicate", "cycle", "official")
+    abort_kinds = ("conflict", "cycle", "official")
     abort_block = [u for u in (plan.get("unresolved") or [])
                    if (u.get("kind") in abort_kinds) and not _pkg_failed(u.get("pkg"))
                    and not MA.is_official_dlc(u.get("pkg"))
@@ -1092,17 +1333,18 @@ def auto_configure(plan, side, local_man, peer_man, ops_results, ctx,
     if abort_block:
         for u in abort_block:
             kind = u.get("kind") or "conflict"
-            add_fail(_lower(u.get("pkg")), u.get("reason") or "存在未处理的冲突/重复/循环问题，已暂停自动配置",
+            add_fail(_lower(u.get("pkg")), u.get("reason") or "存在未处理的冲突/循环问题，已暂停自动配置",
                      retryable=(kind == "conflict"), kind=kind, name=u.get("name"))
         for p in target_base:
             if not _pkg_failed(p):
-                add_pending(p, "未执行：存在未处理的冲突、重复或循环问题")
+                add_pending(p, "未执行：存在未处理的冲突或循环问题")
         return _finalize_auto(res, failed, pending, target_base, plan,
                               config_ok=False, logf=logf)
 
     # 文件传输结果 / 接收后复核 / 已安装未启用校验
     op_ok_present = set()
     op_fail = set()
+    op_dest_by_pkg = {}
     for op, ores in zip(plan.get("ops") or [], ops_results or []):
         if op.get("to") != side:
             continue
@@ -1117,6 +1359,8 @@ def auto_configure(plan, side, local_man, peer_man, ops_results, ctx,
                 op_fail.add(pkg)
             else:
                 op_ok_present.add(pkg)
+                if ores.get("dest"):
+                    op_dest_by_pkg[pkg] = ores.get("dest")
         else:
             add_fail(pkg, "文件传输失败：{}".format(ores.get("error") or "未知错误"),
                      retryable=True, kind="transfer")
@@ -1136,6 +1380,29 @@ def auto_configure(plan, side, local_man, peer_man, ops_results, ctx,
         else:
             add_fail(p, pr.get("reason") or "已安装但未启用的 Mod 校验失败",
                      retryable=True, kind="preinstalled")
+
+    # 对齐模式：自动处理同 PackageId 多副本（如工坊 + 游戏目录各一份、旧版本残留等）。
+    # 保留与目标环境内容一致的副本，其余完整备份后移出扫描目录，避免 RimWorld 加载到错误副本；
+    # 该处理只调整重复副本，不删除任何未备份的 Mod 文件，也不影响额外 Mod。
+    _dedup_skip = set(op_fail) | {k[0] for k in failed if k[0]}
+    _dedup_backup = os.path.join(backup_root, backup_ts or time.strftime("%Y%m%d_%H%M%S"),
+                                  "mods_dedup")
+    resolved_dups, dup_errors = _auto_resolve_duplicate_copies(
+        local_man, target_meta, target_base, _dedup_skip, op_dest_by_pkg,
+        _dedup_backup, cancel=cancel)
+    for e in dup_errors:
+        add_fail(e.get("pkg"), e.get("reason") or "重复 PackageId 自动处理失败",
+                 retryable=False, kind="duplicate")
+    for item in resolved_dups:
+        res["auto_resolved"].append(item)
+        res["notes"].append(
+            "已自动处理重复 PackageId：{}（{}；多余副本 {} 个已备份到 {}）".format(
+                item.get("name") or item.get("pkg"), item.get("reason") or "",
+                len(item.get("removed") or []),
+                os.path.dirname((item.get("backup") or [""])[0]) if item.get("backup") else ""))
+        logf("[mod-config] 自动处理重复 PackageId：{} 保留 {}，已备份并移出多余副本 {} 个".format(
+            item.get("name") or item.get("pkg"), item.get("kept") or "",
+            len(item.get("removed") or [])))
 
     # 本机同步后可用的 Mod 集合（活动有效记录 + 已安装未启用有效记录 + 成功接收）
     present = set()
@@ -1167,10 +1434,6 @@ def auto_configure(plan, side, local_man, peer_man, ops_results, ctx,
         if not _rec_ok(rec_t):
             add_fail(pkg, "目标环境中的 Mod 缺失或目录损坏，无法生成启用配置",
                      retryable=False, kind="missing")
-            continue
-        if pkg in target_dup or pkg in local_dup:
-            add_fail(pkg, "重复 PackageId：存在多个同 ID Mod 目录，无法安全自动启用",
-                     retryable=False, kind="duplicate")
             continue
         if pkg in op_fail:
             continue
@@ -1683,4 +1946,5 @@ def validate_final_environment(local_man, peer_man, expected_order, auto_res,
         "未处理 {} 项 / 冲突 {} 项".format(len(unr), len(conflicts)))
     all_ok = all(c["ok"] for c in checks)
     return {"ok": all_ok, "checks": checks, "auto_failed": auto_bad,
-            "compat_warnings": compat_warnings, "dlc_info": dlc_info}
+            "compat_warnings": compat_warnings, "dlc_info": dlc_info,
+            "auto_resolved": list(auto_res.get("auto_resolved") or [])}

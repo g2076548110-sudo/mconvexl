@@ -42,6 +42,7 @@ except Exception:          # pragma: no cover
     tutorial_ui = None
 
 APP_TITLE = "MCOn-line"
+APP_VERSION = "v4.7"
 
 # 公共 openp2p 令牌（普通玩家无需注册账号）
 DEFAULT_TOKEN = "11602319472897248650"
@@ -589,21 +590,32 @@ class P2PTunnel:
             return
         try:
             if p.poll() is None:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(p.pid)],
-                    creationflags=CREATE_NO_WINDOW,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                try:
+                    r = subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                        creationflags=CREATE_NO_WINDOW, timeout=3,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    rc = getattr(r, "returncode", 1)
+                except Exception:
+                    rc = 1
+                if rc != 0 and p.poll() is None:
+                    p.kill()
         except Exception:
             try:
                 p.kill()
             except Exception:
                 pass
         try:
-            p.wait(timeout=3)
+            p.wait(timeout=2)
         except Exception:
-            pass
+            try:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=2)
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------- GUI
@@ -641,6 +653,9 @@ class MCApp:
         self._online_at = 0.0         # 隧道就绪的时间戳（给探测留缓冲）
         self.mod_mod = None           # 新增：Mod 对齐模块（与联机功能隔离）
         # V4.3：主题状态在构建界面前加载，重启后恢复上次选择
+        # 三套主题风格：glass / minimal / slate；旧配置无 theme_style 时默认玻璃质感
+        self.theme_style = UIK.normalize_style(self.cfg.get("theme_style") or "glass")
+        UIK.set_style(self.theme_style)
         self.theme = "light" if str(self.cfg.get("theme") or "").lower() == "light" else "dark"
         UIK.set_theme(self.theme)
         C.clear()
@@ -708,7 +723,7 @@ class MCApp:
         if os.path.exists(logo_src):
             logo = ft.Image(src=logo_src, width=32, height=32, fit=ft.ImageFit.COVER)
         else:
-            logo = ft.Icon(ft.Icons.SEND_ROUNDED, size=18, color="white")
+            logo = ft.Icon(ft.Icons.SEND_ROUNDED, size=18, color=C["primary_ink"])
         brand = ft.Row(
             [
                 ft.Container(content=logo, width=32, height=32, border_radius=8,
@@ -1090,6 +1105,8 @@ class MCApp:
                                    weight=ft.FontWeight.W_500)
         self.st_exe_val = ft.Text("", size=12.5, color=C["text"], expand=True,
                                   font_family=FONT_MONO)
+        self.st_version_val = ft.Text(APP_VERSION, size=12.5, color=C["text"],
+                                      expand=True, weight=ft.FontWeight.W_500)
         run_dir = runtime_dir()
         rep_dir = os.path.join(run_dir, "mod_reports")
         cache_file = os.path.join(run_dir, "mod_align_cache.json")
@@ -1099,21 +1116,23 @@ class MCApp:
             "外观切换立即生效并自动保存；其他内容展示当前运行环境与文件位置",
         )
 
-        # ---- V4.3 外观：浅色 / 深色即时切换，不重建页面、不丢当前操作状态 ----
-        self.theme_cards = {}
-        self.theme_marks = {}
+        # ---- 三套主题风格 × 浅色/深色：即时切换，不重建页面、不丢当前操作状态 ----
+        self.style_cards = {}
+        self.style_marks = {}
+        self.mode_items = {}
         self.theme_current = ft.Text("", size=12, color=C["text2"])
 
-        def _theme_card(mode, title, desc, icon, swatches):
+        def _style_card(style, title, desc, icon, swatches):
             mark = ft.Text("●", size=17, color=C["text3"], width=18)
+            swatch_line = UIK.locked_color(swatches[4])
             preview = ft.Container(
                 data="keep-colors",
                 content=ft.Row([
-                    ft.Container(width=28, height=16, bgcolor=h,
+                    ft.Container(width=14, height=14, bgcolor=UIK.locked_color(h),
                                  border_radius=4,
-                                 border=ft.border.all(1, swatches[3]))
-                    for h in swatches[:3]
-                ], spacing=4, tight=True),
+                                 border=ft.border.all(1, swatch_line))
+                    for h in swatches[:4]
+                ], spacing=3, tight=True),
             )
             card = ft.Container(
                 content=ft.Row([
@@ -1121,41 +1140,55 @@ class MCApp:
                         content=ft.Icon(icon, size=17, color=C["text2"]),
                         width=32, height=32, border_radius=UIK.RADIUS["control"],
                         bgcolor=C["inner"], alignment=ft.alignment.center,
-                        data="keep-colors-bg",
                     ),
                     ft.Column([
                         ft.Row([
-                            ft.Text(title, size=13.5, weight=ft.FontWeight.W_600, color=C["text"]),
+                            ft.Text(title, size=13.5, weight=ft.FontWeight.W_600,
+                                    color=C["text"], no_wrap=True),
                             preview,
-                        ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                        ft.Text(desc, size=11.5, color=C["text3"]),
+                        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        ft.Text(desc, size=11.5, color=C["text3"], max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS, no_wrap=True),
                     ], spacing=3, tight=True, expand=True),
                     mark,
                 ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                on_click=lambda e, m=mode: self._set_theme(m),
+                on_click=lambda e, s=style: self._set_style(s),
                 bgcolor=C["inner"], border=ft.border.all(1, C["line"]),
                 border_radius=UIK.RADIUS["control"], padding=ft.padding.symmetric(12, 12),
                 expand=True, ink=True,
             )
-            card.data = "theme-card-" + mode
-            self.theme_cards[mode] = card
-            self.theme_marks[mode] = mark
+            card.data = "theme-style-" + style
+            self.style_cards[style] = card
+            self.style_marks[style] = mark
             return card
 
-        light_sw = [UIK.LIGHT["bg"], UIK.LIGHT["panel"], UIK.LIGHT["primary"], UIK.LIGHT["line"]]
-        dark_sw = [UIK.DARK["bg"], UIK.DARK["panel"], UIK.DARK["primary"], UIK.DARK["line"]]
+        style_icons = {
+            "glass": ft.Icons.PALETTE_OUTLINED,
+            "minimal": ft.Icons.WB_SUNNY_OUTLINED,
+            "slate": ft.Icons.MONITOR_OUTLINED,
+        }
+        style_cards = [
+            _style_card(s, UIK.style_label(s), UIK.style_desc(s),
+                        style_icons.get(s, ft.Icons.PALETTE_OUTLINED), UIK.style_swatches(s))
+            for s in UIK.style_options()
+        ]
+        for _mode, _label, _icon in (
+            ("light", "浅色", ft.Icons.LIGHT_MODE_OUTLINED),
+            ("dark", "深色", ft.Icons.DARK_MODE_OUTLINED),
+        ):
+            _item = UIK.make_segment(_label, _icon)
+            _item.on_click = lambda e, m=_mode: self._set_theme(m)
+            self.mode_items[_mode] = _item
+        mode_row = ft.Row([
+            ft.Text("明暗模式", size=12.5, color=C["text2"], weight=ft.FontWeight.W_500),
+            UIK.segment_group([self.mode_items["light"], self.mode_items["dark"]]),
+        ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)
         appearance_card = UIK.panel([
             UIK.section(ft.Icons.PALETTE_OUTLINED, "外观",
-                        hint="浅色 / 深色主题",
+                        hint="主题风格 / 明暗模式",
                         trailing=self.theme_current),
-            ft.Row([
-                _theme_card("light", "浅色模式",
-                            "明亮、克制，适合白天或明亮环境",
-                            ft.Icons.LIGHT_MODE_OUTLINED, light_sw),
-                _theme_card("dark", "深色模式",
-                            "降低眩光，适合夜间或长时间使用",
-                            ft.Icons.DARK_MODE_OUTLINED, dark_sw),
-            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START),
+            ft.Row(style_cards, spacing=10, vertical_alignment=ft.CrossAxisAlignment.START),
+            mode_row,
             ft.Text("切换后所有页面、表格、弹窗和窗口标题栏立即同步变化；自动保存，下次启动继续使用。",
                     size=11.5, color=C["text3"]),
         ], pad=16, spacing=10)
@@ -1172,6 +1205,7 @@ class MCApp:
 
         card_env = UIK.panel([
             UIK.section(ft.Icons.SHIELD_OUTLINED, "权限与运行环境"),
+            UIK.kv_row("软件版本", self.st_version_val, label_width=84),
             UIK.kv_row("当前权限", self.st_perm_val, label_width=84),
             UIK.kv_row("openp2p.exe", self.st_exe_val, label_width=84),
             note,
@@ -1219,16 +1253,19 @@ class MCApp:
     # ---------- V4.3 全局主题：即时切换 / 持久化 / 不重建页面 ----------
     def _refresh_theme_cards(self) -> None:
         try:
-            for mode, card in (getattr(self, "theme_cards", None) or {}).items():
-                active = (mode == self.theme)
+            for style, card in (getattr(self, "style_cards", None) or {}).items():
+                active = (style == self.theme_style)
                 card.bgcolor = C["primary_soft"] if active else C["inner"]
                 card.border = ft.border.all(1, C["primary"] if active else C["line"])
-                mark = self.theme_marks.get(mode)
+                mark = self.style_marks.get(style)
                 if mark is not None:
                     mark.value = "●" if active else "○"
                     mark.color = C["primary"] if active else C["text3"]
+            for mode, item in (getattr(self, "mode_items", None) or {}).items():
+                UIK.style_segment(item, mode == self.theme)
             if getattr(self, "theme_current", None) is not None:
-                self.theme_current.value = "当前：{}".format(
+                self.theme_current.value = "当前：{} · {}".format(
+                    UIK.style_label(self.theme_style),
                     "浅色模式" if self.theme == "light" else "深色模式")
                 self.theme_current.color = C["primary"]
         except Exception:
@@ -1249,15 +1286,26 @@ class MCApp:
         except Exception:
             pass
 
+    def _set_style(self, style: str) -> None:
+        """设置页入口：立即切换主题风格并保存；不重建页面，不中断当前任务"""
+        self._apply_appearance(style, self.theme)
+
     def _set_theme(self, mode: str) -> None:
-        """设置页入口：立即切换浅色/深色主题并保存；不重建页面，不中断当前任务"""
+        """设置页入口：立即切换浅色/深色模式并保存；不重建页面，不中断当前任务"""
+        self._apply_appearance(self.theme_style, mode)
+
+    def _apply_appearance(self, style: str, mode: str) -> None:
+        s = UIK.normalize_style(style)
         m = str(mode or "").strip().lower()
-        if m not in ("light", "dark") or m == self.theme:
+        if m not in ("light", "dark") or (s == self.theme_style and m == self.theme):
             return
         old_pal = UIK.palette(self.theme)
-        new_pal = UIK.palette(m)
+        new_pal = UIK.palette(m, s)
+        UIK.set_style(s)
         UIK.set_theme(m)
+        self.theme_style = s
         self.theme = m
+        self.cfg["theme_style"] = s
         self.cfg["theme"] = m
         try:
             save_settings(self.cfg)
@@ -1284,10 +1332,11 @@ class MCApp:
         # 原生主题 + 页面背景
         UIK.apply_page_theme(self.page, m)
         try:
-            self.page.window.bgcolor = new_pal["bg"]
+            # 只保留无阴影窗口；不要设置 window.bgcolor，否则 Flet 在 Windows 下会重新带出系统阴影边框
+            self.page.window.shadow = False
         except Exception:
             pass
-        # 原地替换全部已有控件的颜色（保留控件实例、输入内容与任务状态）
+        # 原地替换全部已有控件的颜色与圆角（保留控件实例、输入内容与任务状态）
         roots = []
         try:
             roots.extend(list(getattr(self.page, "controls", []) or []))
@@ -1309,14 +1358,19 @@ class MCApp:
             UIK.recolor_tree(roots, old_pal, new_pal)
         except Exception:
             pass
+        try:
+            UIK.restyle_tree(roots, s)
+        except Exception:
+            pass
         # 动态状态颜色刷新（选中态 / 方向 / 阶段 / 概览 / 导航）
         try:
             self._refresh_mode_controls()
             self._style_nav()
             self._refresh_settings_view()
             self._refresh_theme_cards()
-            if self.tutorial_center is not None and hasattr(self.tutorial_center, "apply_theme"):
-                self.tutorial_center.apply_theme()
+            tc = getattr(self, "tutorial_center", None)
+            if tc is not None and hasattr(tc, "apply_theme"):
+                tc.apply_theme()
             if self.mod_mod is not None and hasattr(self.mod_mod, "apply_theme"):
                 self.mod_mod.apply_theme(old_pal, new_pal)
         except Exception:
@@ -1380,6 +1434,9 @@ class MCApp:
             self.tutorial_view.visible = False
         if self.mod_mod is not None:
             try:
+                # 从 Mod 管理页切走时先通知模块断开隧道并停止后台任务，避免连接/端口残留
+                if getattr(self.mod_mod.container, "visible", False) and self.view == "mod":
+                    self.mod_mod.set_visible(False)
                 self.mod_mod.container.visible = False
             except Exception:
                 pass
@@ -1387,6 +1444,8 @@ class MCApp:
     def _open_mod_panel(self, e=None) -> None:
         if self.mod_mod is None:
             self._toast("Mod 管理模块没有加载成功")
+            return
+        if self.view == "mod":
             return
         self._hide_views()
         self.mod_mod.set_visible(True)
