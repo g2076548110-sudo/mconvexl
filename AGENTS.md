@@ -8,7 +8,7 @@
 - 类型：Windows 桌面应用，Python + Flet 0.28.3，PyInstaller 6.22.3 打包为单文件 EXE
 - 仓库：<https://github.com/g2076548110-sudo/mconvexl>（Public，主分支 `MConVexl`）
 - 本地源码目录：`D:\mcjava联机测试\MCONsubfile`
-- 当前版本：以 `main.py` 中 `APP_VERSION` 为准（当前工作副本为 `v4.11`）
+- 当前版本：以 `main.py` 中 `APP_VERSION` 为准（当前工作副本为 `v4.12`）
 - 运行数据目录：`%LOCALAPPDATA%\MCOn-line\`
   - 设置：`mc_gui_settings.json`
   - Mod 同步/配置备份：`mod_sync_backups\`

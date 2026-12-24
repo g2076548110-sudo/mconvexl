@@ -54,6 +54,10 @@ TUNNEL_CONNECT_TIMEOUT = 30.0
 # 单次握手尝试的超时上限：本地 OpenP2P 代理可能提前接受 TCP，握手等待过久会拖慢打洞；
 # 早失败、早重试，总连接超时仍由外层 timeout 控制。
 HANDSHAKE_ATTEMPT_TIMEOUT = 8.0
+# OpenP2P 打洞优先级（-punch_priority）：0=UDP 优先、1=TCP 优先、2=仅 TCP、4=仅 UDP。
+# 实测对齐连接时 UDP4 打洞会耗满约 10 秒才失败、TCP4 打洞数秒即成功，
+# 所以对齐隧道统一使用「TCP 优先，UDP 兜底」，缩短首次对接的等待。
+TUNNEL_PUNCH_PRIORITY = "1"
 # 传输能力协商：仅当双方都在握手 hello 中声明时才启用 V2 并行传输；旧版本自动回退旧协议
 TRANSFER_CAPS = ["parallel_v2"]
 # 仅在 OpenP2P 日志出现明确措辞时判定链路类型，否则保持 unknown，避免伪造直连/中继
@@ -3387,7 +3391,7 @@ class ModAlignModule:
             uid = str(self.uid or "").strip()
             sig = ("host", uid, int(port), pair)
             args = ["-newconfig", "-token", self._token, "-node", uid,
-                    "-srcport", str(port), "-sharebandwidth", "8"]
+                    "-srcport", str(port), "-sharebandwidth", "8", "-punch_priority", TUNNEL_PUNCH_PRIORITY]
             pp = self._pick_free_port()
             if pp:
                 args += ["-publicipport", str(pp)]
@@ -3401,7 +3405,7 @@ class ModAlignModule:
         sig = ("guest", uid, int(hp), int(lp), pair)
         args = ["-newconfig", "-token", self._token, "-node", self._gen_uid(),
                 "-peernode", uid, "-dstport", str(hp), "-srcport", str(lp),
-                "-sharebandwidth", "8"]
+                "-sharebandwidth", "8", "-punch_priority", TUNNEL_PUNCH_PRIORITY]
         pp = self._pick_free_port()
         if pp:
             args += ["-publicipport", str(pp)]
@@ -7925,7 +7929,7 @@ class ModAlignModule:
                             self._tunnel_pid() or "-"))
                 if not reuse:
                     args = ["-newconfig", "-token", self._token, "-node", self.uid,
-                            "-srcport", str(port), "-sharebandwidth", "8"]
+                            "-srcport", str(port), "-sharebandwidth", "8", "-punch_priority", TUNNEL_PUNCH_PRIORITY]
                     pp = self._pick_free_port()
                     if pp:
                         args += ["-publicipport", str(pp)]
@@ -8028,7 +8032,7 @@ class ModAlignModule:
                 if not reuse:
                     args = ["-newconfig", "-token", self._token, "-node", self._gen_uid(),
                             "-peernode", uid, "-dstport", str(hp), "-srcport", str(lp),
-                            "-sharebandwidth", "8"]
+                            "-sharebandwidth", "8", "-punch_priority", TUNNEL_PUNCH_PRIORITY]
                     pp = self._pick_free_port()
                     if pp:
                         args += ["-publicipport", str(pp)]
@@ -9152,7 +9156,7 @@ class ModAlignModule:
         self.settings["port"] = port
         self._save_settings()
         args = ["-newconfig", "-token", self._token, "-node", self.uid,
-                "-srcport", str(port), "-sharebandwidth", "8"]
+                "-srcport", str(port), "-sharebandwidth", "8", "-punch_priority", TUNNEL_PUNCH_PRIORITY]
         pp = self._pick_free_port()
         if pp:
             args += ["-publicipport", str(pp)]
@@ -9255,7 +9259,7 @@ class ModAlignModule:
         self._save_settings()
         args = ["-newconfig", "-token", self._token, "-node", self._gen_uid(),
                 "-peernode", uid, "-dstport", str(hp), "-srcport", str(lp),
-                "-sharebandwidth", "8"]
+                "-sharebandwidth", "8", "-punch_priority", TUNNEL_PUNCH_PRIORITY]
         pp = self._pick_free_port()
         if pp:
             args += ["-publicipport", str(pp)]
