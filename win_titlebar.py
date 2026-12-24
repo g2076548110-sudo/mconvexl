@@ -62,6 +62,8 @@ if _WIN:
     _user32.IsIconic.restype = wintypes.BOOL
     _user32.EnumWindows.argtypes = [_EnumProc, wintypes.LPARAM]
     _user32.EnumWindows.restype = wintypes.BOOL
+    _user32.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+    _user32.RedrawWindow.restype = wintypes.BOOL
 
     _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -180,7 +182,7 @@ def apply_titlebar(hwnd, dark=True, caption_hex=None, text_hex=None, border_hex=
             _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
         except Exception:
             pass
-        _nudge_repaint(hwnd)
+        _repaint_titlebar(hwnd)
     return ok
 
 
@@ -189,15 +191,30 @@ def apply_dark_titlebar(hwnd, caption_hex=CAPTION_HEX, text_hex=TEXT_HEX, border
     return apply_titlebar(hwnd, True, caption_hex, text_hex, border_hex)
 
 
-def _nudge_repaint(hwnd, pause=0.04):
-    """Windows 10 上 DwmSetWindowAttribute 后标题栏不会立刻重绘：
-    做一次 1px 宽度的「呼吸」尺寸调整再恢复（位置 / 状态 / 最大最小化均不变），
-    触发系统按新属性重画原生标题栏。"""
+_RDW_INVALIDATE = 0x0001
+_RDW_UPDATENOW = 0x0100
+_RDW_ALLCHILDREN = 0x0080
+_RDW_FRAME = 0x0400
+
+
+def _repaint_titlebar(hwnd):
+    """DwmSetWindowAttribute 后让原生标题栏立即按新属性重画（仅 Windows 10 需要）。
+
+    Windows 10 上 DWM 只有在窗口几何真正变化时才会按新的深色属性重画标题栏，
+    普通“强制重绘”（SetWindowPos FRAMECHANGED / RedrawWindow / WM_NCACTIVATE /
+    SetWindowTheme / WM_THEMECHANGED 等）都试过无效。旧实现用 1px 宽度的「呼吸」
+    尺寸调整再恢复，并且中间 sleep 40ms —— 窗口真的以窄 1px 的状态存在了一帧
+    以上，DWM 会按新尺寸重新计算窗口边框与阴影，肉眼就是窗口边缘和阴影闪一下。
+
+    这里保留唯一有效的触发方式（宽度 -1px 再立刻恢复），但去掉 sleep：两次
+    SetWindowPos 紧接着发出，中间不会经过消息循环的渲染帧，几何从来没有以
+    中间状态呈现过，也就没有可见的抖动 / 阴影闪烁。位置 / 状态 / 最大化最小化
+    同样不变。"""
     if not _WIN or not hwnd:
         return
     try:
         if not _user32.IsWindowVisible(hwnd):
-            return      # 窗口还没显示：显示时系统会直接按已设置的深色属性绘制，无需重绘
+            return      # 窗口还没显示：显示时系统会直接按已设置的属性绘制，无需重绘
         if _user32.IsIconic(hwnd) or _user32.IsZoomed(hwnd):
             return
         rc = wintypes.RECT()
@@ -208,8 +225,7 @@ def _nudge_repaint(hwnd, pause=0.04):
         if w < 120 or h < 120:
             return
         flags = 0x0002 | 0x0004 | 0x0010  # NOMOVE | NOZORDER | NOACTIVATE
-        _user32.SetWindowPos(hwnd, None, 0, 0, w - 1, h, flags)
-        time.sleep(pause)
+        _user32.SetWindowPos(hwnd, None, 0, 0, w - 1, h, flags | 0x0008)  # + SWP_NOREDRAW：过渡态不重绘
         _user32.SetWindowPos(hwnd, None, 0, 0, w, h, flags)
     except Exception:
         pass

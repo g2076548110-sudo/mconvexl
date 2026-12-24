@@ -45,7 +45,7 @@ except Exception:          # pragma: no cover
     tutorial_ui = None
 
 APP_TITLE = "MCOn-line"
-APP_VERSION = "v4.15"
+APP_VERSION = "v4.16"
 
 # 公共 openp2p 令牌（普通玩家无需注册账号）
 DEFAULT_TOKEN = "11602319472897248650"
