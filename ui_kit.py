@@ -140,24 +140,24 @@ def _radius_for_style(style: str) -> dict:
 RADIUS = _radius_for_style(_STYLE)
 
 FS = {
-    "title": 20,
-    "sub": 12.5,
+    "title": 22,
+    "sub": 12,
     "section": 14,
-    "body": 13.5,
+    "body": 14,
     "label": 12,
     "aux": 12,
     "tech": 12,
-    "log": 11.5,
-    "button": 13,
+    "log": 12,
+    "button": 14,
 }
 
-H_INPUT = 44
-H_BTN = 36
-H_BTN_SM = 30
+H_INPUT = 32
+H_BTN = 32
+H_BTN_SM = 28
 H_ICON = 30
-PAGE_PAD = ft.padding.only(24, 16, 24, 12)
+PAGE_PAD = ft.padding.only(24, 18, 32, 12)
 PANEL_PAD = 16
-SIDEBAR_W = 204
+SIDEBAR_W = 212
 SECTION_GAP = 10
 
 CS = ft.ControlState
@@ -196,17 +196,20 @@ def _on_hover_fill():
 
 # ---------------------------------------------------------------- 面板 / 结构
 def panel(controls, pad=PANEL_PAD, spacing=12, bg="panel", expand=False, width=None):
-    """主面板：主面板底色 + 1px 细描边 + 10px 圆角，内部纵向拉伸"""
+    """主面板：设计稿 .card —— 玻璃底 + 1px 白色描边 + 18px 圆角 + 柔和大投影"""
     C = _P()
+    fill = C["glass_bg"] if bg == "panel" else C[bg]
     return ft.Container(
         content=ft.Column(controls, spacing=spacing,
                           horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-        bgcolor=C[bg],
-        border=ft.border.all(1, C["line"]),
+        bgcolor=fill,
+        border=ft.border.all(1, C["glass_border"]),
         border_radius=RADIUS["panel"],
         padding=pad,
         expand=expand,
         width=width,
+        shadow=ft.BoxShadow(blur_radius=24, offset=ft.Offset(0, 8),
+                            color=C["shadow_md"]),
     )
 
 
@@ -318,9 +321,9 @@ def primary_button(text, icon=None, on_click=None, disabled=False, height=H_BTN,
         icon_color=_states(C["primary_ink"], C["primary_ink"], C["primary_ink"], C["text3"]),
         overlay_color={CS.DEFAULT: "#00000000"},
         elevation={CS.DEFAULT: 0},
-        padding={CS.DEFAULT: ft.padding.symmetric(0, 14)},
+        padding={CS.DEFAULT: ft.padding.symmetric(0, 12)},
         shape={CS.DEFAULT: ft.RoundedRectangleBorder(radius=RADIUS["control"])},
-        text_style={CS.DEFAULT: ft.TextStyle(size=FS["button"], weight=ft.FontWeight.W_600)},
+        text_style={CS.DEFAULT: ft.TextStyle(size=FS["button"], weight=ft.FontWeight.W_500)},
     )
     return b
 
@@ -338,7 +341,7 @@ def secondary_button(text, icon=None, on_click=None, disabled=False, height=H_BT
         side=_states(ft.BorderSide(1, C["line_strong"]), ft.BorderSide(1, C["line_strong"]),
                      ft.BorderSide(1, C["line"]), ft.BorderSide(1, C["line"])),
         overlay_color={CS.DEFAULT: "#00000000"},
-        padding={CS.DEFAULT: ft.padding.symmetric(0, 14)},
+        padding={CS.DEFAULT: ft.padding.symmetric(0, 12)},
         shape={CS.DEFAULT: ft.RoundedRectangleBorder(radius=RADIUS["control"])},
         text_style={CS.DEFAULT: ft.TextStyle(size=FS["button"], weight=ft.FontWeight.W_500)},
     )
@@ -348,17 +351,17 @@ def secondary_button(text, icon=None, on_click=None, disabled=False, height=H_BT
 outline_button = secondary_button
 
 
-def ghost_button(text, on_click=None, icon=None, color=None, size=12.5, disabled=False,
+def ghost_button(text, on_click=None, icon=None, color=None, size=13, disabled=False,
                  height=H_BTN_SM, expand=False):
     C = _P()
     b = ft.TextButton(text, icon=icon, on_click=on_click, disabled=disabled, height=height, expand=expand)
-    c = color or C["text2"]
+    c = color or C["accent_text"]
     b.style = ft.ButtonStyle(
-        color=_states(c, C["text"], C["text"], C["text3"]),
-        icon_color=_states(c, C["text"], C["text"], C["text3"]),
-        bgcolor=_states("#00000000", C["hover_fill"], C["hover_fill"], "#00000000"),
+        color=_states(c, c, c, C["text3"]),
+        icon_color=_states(c, c, c, C["text3"]),
+        bgcolor=_states("#00000000", C["accent_soft"], C["accent_soft"], "#00000000"),
         overlay_color={CS.DEFAULT: "#00000000"},
-        padding={CS.DEFAULT: ft.padding.symmetric(0, 9)},
+        padding={CS.DEFAULT: ft.padding.symmetric(0, 10)},
         shape={CS.DEFAULT: ft.RoundedRectangleBorder(radius=RADIUS["small"])},
         text_style={CS.DEFAULT: ft.TextStyle(size=size, weight=ft.FontWeight.W_500)},
         icon_size={CS.DEFAULT: 15},
@@ -418,7 +421,7 @@ def _base_textfield(value="", hint=None, width=None, expand=False, read_only=Fal
         border_radius=RADIUS["control"],
         filled=True,
         fill_color=fill,
-        content_padding=content_padding or ft.padding.symmetric(10, 11),
+        content_padding=content_padding or ft.padding.symmetric(7, 10),
         cursor_color=cursor_color or C["primary"],
         selection_color=C["primary_soft"],
         suffix=suffix,
@@ -474,15 +477,15 @@ def field(label, value, width=None, hint=None, read_only=False, size=14,
     return field_box(label, ctl, expand=expand)
 
 
-def hero_field(value="", width=None, expand=False, size=18, mono=True, height=48,
+def hero_field(value="", width=None, expand=False, size=18, mono=True, height=40,
                on_change=None, read_only=True, hint=None, suffix=None):
     C = _P()
     return _base_textfield(
         value=value, hint=hint, width=width, expand=expand, read_only=read_only,
         on_change=on_change, text_size=size, text_color=C["accent_text"],
-        weight=ft.FontWeight.W_600, mono=mono, fill=C["primary_soft"],
-        border=C["primary_line"], focus_border=C["primary"], height=height,
-        content_padding=ft.padding.symmetric(11, 12), cursor_color=C["accent_text"],
+        weight=ft.FontWeight.W_600, mono=mono, fill=C["accent_soft"],
+        border=C["accent_line"], focus_border=C["primary"], height=height,
+        content_padding=ft.padding.symmetric(8, 11), cursor_color=C["accent_text"],
         suffix=suffix)
 
 
@@ -506,13 +509,13 @@ def field_box(label, control, hint=None, expand=False):
         col = ft.Column([control], spacing=0, tight=True,
                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
         return ft.Container(content=col, expand=True) if expand else col
-    head = [ft.Text(label, size=FS["label"], color=C["text2"], weight=ft.FontWeight.W_500)]
+    head = [ft.Text(label, size=FS["label"], color=C["text2"], weight=ft.FontWeight.W_400)]
     if hint:
         head.append(ft.Container(expand=True))
         head.append(ft.Text(hint, size=11.5, color=C["text3"]))
     col = ft.Column(
         [ft.Row(head, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER), control],
-        spacing=6, tight=True,
+        spacing=4, tight=True,
         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )
     if expand:
@@ -555,13 +558,13 @@ def progress_bar():
 def nav_item(icon, label):
     """侧栏导航项：Container(Row([Icon, Text]))，由 style_nav_item() 切换选中态"""
     C = _P()
-    icon_ctl = ft.Icon(icon, size=17, color=C["text3"])
-    text_ctl = ft.Text(label, size=13.5, color=C["text2"], weight=ft.FontWeight.W_500)
+    icon_ctl = ft.Icon(icon, size=18, color=C["text3"])
+    text_ctl = ft.Text(label, size=14, color=C["text2"], weight=ft.FontWeight.W_500)
     c = ft.Container(
-        content=ft.Row([icon_ctl, text_ctl], spacing=10, tight=True,
+        content=ft.Row([icon_ctl, text_ctl], spacing=9, tight=True,
                        vertical_alignment=ft.CrossAxisAlignment.CENTER),
         padding=ft.padding.symmetric(0, 10),
-        height=36,
+        height=38,
         border_radius=RADIUS["control"],
         bgcolor="#00000000",
         ink=True,
@@ -573,11 +576,11 @@ def nav_item(icon, label):
 def style_nav_item(item, active: bool) -> None:
     C = _P()
     item.data = "active" if active else ""
-    item.bgcolor = C["seg_active"] if active else "#00000000"
+    item.bgcolor = C["primary_soft"] if active else "#00000000"
     try:
-        item.content.controls[0].color = C["accent_text"] if active else C["text3"]
-        item.content.controls[1].color = C["text"] if active else C["text2"]
-        item.content.controls[1].weight = ft.FontWeight.W_600 if active else ft.FontWeight.W_500
+        item.content.controls[0].color = C["primary"] if active else C["text3"]
+        item.content.controls[1].color = C["primary"] if active else C["text2"]
+        item.content.controls[1].weight = ft.FontWeight.W_500
     except Exception:
         pass
 
@@ -587,7 +590,7 @@ def make_segment(label, icon=None):
     C = _P()
     parts = []
     if icon is not None:
-        parts.append(ft.Icon(icon, size=15, color=C["text3"]))
+        parts.append(ft.Icon(icon, size=14, color=C["text3"]))
     parts.append(ft.Text(label, size=13, color=C["text2"], weight=ft.FontWeight.W_500))
     c = ft.Container(
         content=ft.Row(parts, spacing=6, tight=True,
@@ -605,14 +608,14 @@ def make_segment(label, icon=None):
 def style_segment(item, active: bool, enabled: bool = True) -> None:
     C = _P()
     item.data = "active" if active else ""
-    item.bgcolor = C["seg_active"] if active else "#00000000"
+    item.bgcolor = C["primary"] if active else "#00000000"
     try:
         icon = item.content.controls[0] if len(item.content.controls) > 1 else None
         text = item.content.controls[-1]
         if icon is not None:
-            icon.color = (C["accent_text"] if active else C["text3"])
-        text.color = C["text"] if active else C["text2"]
-        text.weight = ft.FontWeight.W_600 if active else ft.FontWeight.W_500
+            icon.color = (C["primary_ink"] if active else C["text3"])
+        text.color = C["primary_ink"] if active else C["text2"]
+        text.weight = ft.FontWeight.W_500
     except Exception:
         pass
     item.opacity = 1 if enabled else 0.45
@@ -623,9 +626,12 @@ def segment_group(items, spacing=2):
     return ft.Container(
         content=ft.Row(items, spacing=spacing, tight=True,
                        vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        bgcolor=C["panel2"],
+        bgcolor=C["glass_bg_strong"],
+        border=ft.border.all(1, C["glass_border"]),
         border_radius=RADIUS["control"],
-        padding=3,
+        padding=2,
+        shadow=ft.BoxShadow(blur_radius=8, offset=ft.Offset(0, 2),
+                            color=C["shadow_sm"]),
     )
 
 
@@ -654,9 +660,9 @@ def status_dot(color, size=8):
                         bgcolor=color, margin=ft.margin.only(right=2))
 
 
-def kv_row(label, value_control, label_width=84, spacing=12, align_start=False):
+def kv_row(label, value_control, label_width=108, spacing=10, align_start=False):
     C = _P()
-    lbl = ft.Text(label, size=12.5, color=C["text2"], width=label_width)
+    lbl = ft.Text(label, size=12, color=C["text2"], width=label_width)
     row = ft.Row([lbl, value_control], spacing=spacing,
                  vertical_alignment=ft.CrossAxisAlignment.START if align_start
                  else ft.CrossAxisAlignment.CENTER)

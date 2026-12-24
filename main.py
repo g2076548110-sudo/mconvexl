@@ -42,7 +42,7 @@ except Exception:          # pragma: no cover
     tutorial_ui = None
 
 APP_TITLE = "MCOn-line"
-APP_VERSION = "v4.10"
+APP_VERSION = "v4.11"
 
 # 公共 openp2p 令牌（普通玩家无需注册账号）
 DEFAULT_TOKEN = "11602319472897248650"
@@ -732,20 +732,19 @@ class MCApp:
             pass
 
         # ================= 左侧导航栏 =================
-        logo_src = asset_path("icon.png")
-        if os.path.exists(logo_src):
-            logo = ft.Image(src=logo_src, width=32, height=32, fit=ft.ImageFit.COVER)
-        else:
-            logo = ft.Icon(ft.Icons.SEND_ROUNDED, size=18, color=C["primary_ink"])
+        logo = ft.Icon(ft.Icons.SEND_ROUNDED, size=20, color=C["primary_ink"])
         brand = ft.Row(
             [
-                ft.Container(content=logo, width=32, height=32, border_radius=8,
+                ft.Container(content=logo, width=32, height=32,
+                             border_radius=UIK.RADIUS["control"],
                              bgcolor=C["primary"], alignment=ft.alignment.center,
-                             clip_behavior=ft.ClipBehavior.ANTI_ALIAS),
+                             clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                             shadow=ft.BoxShadow(blur_radius=8, offset=ft.Offset(0, 2),
+                                                 color=C["shadow_sm"])),
                 ft.Column(
-                    [ft.Text(T("app_title") or APP_TITLE, size=15,
+                    [ft.Text(T("app_title") or APP_TITLE, size=14,
                              weight=ft.FontWeight.W_600, color=C["text"]),
-                     ft.Text("OpenP2P 联机工具", size=11, color=C["text3"])],
+                     ft.Text("OpenP2P 联机工具", size=12, color=C["text2"])],
                     spacing=1, tight=True,
                 ),
             ],
@@ -770,11 +769,11 @@ class MCApp:
 
         def _nav_group(text):
             return ft.Container(
-                content=ft.Text(text, size=11, color=C["text3"], weight=ft.FontWeight.W_500,
-                                style=ft.TextStyle(letter_spacing=0.8)),
+                content=ft.Text(text, size=12, color=C["text2"], weight=ft.FontWeight.W_600,
+                                style=ft.TextStyle(letter_spacing=0.48)),
                 padding=ft.padding.only(left=10, top=14, bottom=5))
 
-        nav_items = [ft.Container(content=brand, padding=ft.padding.only(left=4, top=2, bottom=6)),
+        nav_items = [ft.Container(content=brand, padding=ft.padding.only(top=1, bottom=1)),
                      _nav_group("工作区"), self.nav_home]
         if self.nav_mod is not None:
             nav_items.append(self.nav_mod)
@@ -792,8 +791,8 @@ class MCApp:
             content=ft.Column(nav_items + [ft.Container(expand=True)] + side_footer_items,
                               spacing=3, expand=True),
             width=UIK.SIDEBAR_W, bgcolor=C["sidebar"],
-            border=ft.border.only(right=ft.BorderSide(1, C["divider"])),
-            padding=ft.padding.only(14, 16, 14, 12),
+            border=ft.border.only(right=ft.BorderSide(1, C["glass_border"])),
+            padding=ft.padding.only(28, 17, 20, 12),
         )
 
         # ================= 右侧：联机中心 =================
@@ -823,9 +822,12 @@ class MCApp:
                     if selected:
                         ctl.bgcolor = C["primary_soft"]
                         ctl.border = ft.border.all(1, C["primary"])
+                    elif on:
+                        ctl.bgcolor = C["glass_bg_strong"]
+                        ctl.border = ft.border.all(1, C["primary_line"])
                     else:
-                        ctl.bgcolor = C["control_hover"] if on else C["panel"]
-                        ctl.border = ft.border.all(1, C["line_strong"] if on else C["line"])
+                        ctl.bgcolor = C["glass_bg_soft"]
+                        ctl.border = ft.border.all(1, C["glass_border"])
                     ctl.update()
                 except Exception:
                     pass
@@ -833,15 +835,15 @@ class MCApp:
             icon_box = ft.Container(
                 content=ft.Icon(icon, size=18, color=C["text2"]),
                 width=34, height=34, border_radius=UIK.RADIUS["control"],
-                bgcolor=C["inner"], alignment=ft.alignment.center,
+                bgcolor=C["glass_bg_strong"], alignment=ft.alignment.center,
             )
-            title_text = ft.Text(title, size=13.5, weight=ft.FontWeight.W_600,
+            title_text = ft.Text(title, size=14, weight=ft.FontWeight.W_600,
                                  color=C["text"])
             title_parts = [title_text]
             default_badge = None
             if mode_value:
                 default_badge = ft.Container(
-                    content=ft.Text("默认", size=10.5, color=C["text3"]),
+                    content=ft.Text("默认", size=11, color=C["text2"]),
                     bgcolor=C["inner"], border_radius=4,
                     padding=ft.padding.symmetric(1, 6), visible=False,
                 )
@@ -850,17 +852,20 @@ class MCApp:
                 content=ft.Row([
                     icon_box,
                     ft.Column([
-                        ft.Row(title_parts, spacing=6, tight=True,
+                        ft.Row(title_parts, spacing=7, tight=True,
                                vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                        ft.Text(desc, size=11.5, color=C["text2"], max_lines=2,
+                        ft.Text(desc, size=12, color=C["text2"], max_lines=2,
                                 overflow=ft.TextOverflow.ELLIPSIS),
                     ], spacing=2, tight=True, expand=True),
                     ft.Icon(ft.Icons.CHEVRON_RIGHT, size=16, color=C["text3"]),
                 ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                bgcolor=C["panel"],
-                border=ft.border.all(1, C["line"]),
+                bgcolor=C["glass_bg_soft"],
+                border=ft.border.all(1, C["glass_border"]),
                 border_radius=UIK.RADIUS["control"],
-                padding=ft.padding.symmetric(11, 12), expand=True, ink=True,
+                padding=ft.padding.symmetric(0, 12), height=59,
+                shadow=ft.BoxShadow(blur_radius=8, offset=ft.Offset(0, 2),
+                                    color=C["shadow_sm"]),
+                expand=True, ink=True,
                 on_click=on_click, on_hover=_tile_hover,
             )
             tile.data = "quick-mode" if mode_value else "quick-normal"
@@ -882,11 +887,11 @@ class MCApp:
         ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START)
         quick_card = UIK.panel([
             ft.Row([
-                ft.Text("快捷开始", size=12.5, weight=ft.FontWeight.W_600, color=C["text2"]),
-                ft.Text("选择要做的事，下方会自动切换到对应配置", size=11.5, color=C["text3"]),
+                ft.Text("快捷开始", size=12, weight=ft.FontWeight.W_600, color=C["text"]),
+                ft.Text("选择要做的事，下方会自动切换到对应配置", size=12, color=C["text2"]),
             ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             quick_row,
-        ], pad=14, spacing=8)
+        ], pad=ft.padding.only(16, 13, 16, 14), spacing=8)
 
         # ---- 模式分段（创建房间 / 加入房间） ----
         self.tab_host = self._make_tab(T("tab_host"), ft.Icons.HOME_OUTLINED, "host")
@@ -911,7 +916,7 @@ class MCApp:
                 ft.Container(content=UIK.field_box(hp_label, self.host_port), width=190),
                 UIK.field_box(Tlabel("host_uid_hint") or "你的连接 UID", uid_row, expand=True),
             ],
-            spacing=16, vertical_alignment=ft.CrossAxisAlignment.START,
+            spacing=14, vertical_alignment=ft.CrossAxisAlignment.START,
             visible=(self.mode == "host"),
         )
 
@@ -955,26 +960,26 @@ class MCApp:
         # ---- 共享带宽（紧凑单行） ----
         init_bw = self.cfg.get("share_bw")
         self.share_bw = UIK.text_field(init_bw if init_bw is not None else 10, width=84,
-                                       numeric=True, max_digits=4, size=13.5,
+                                       numeric=True, max_digits=4, size=14,
                                        on_change=self._on_share_input, height=32)
-        self.share_hint = ft.Text(T("share_hint"), size=12, color=C["text3"],
+        self.share_hint = ft.Text(T("share_hint"), size=12, color=C["text2"],
                                   visible=bool(T("share_hint")))
         bw_row = ft.Row(
-            [ft.Text(Tlabel("share_label") or "共享带宽", size=12.5, color=C["text2"]),
+            [ft.Text(Tlabel("share_label") or "共享带宽", size=12, color=C["text"]),
              self.share_bw,
-             ft.Container(width=6),
+             ft.Container(width=4),
              self.share_hint],
             spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
-        self.mode_default_hint = ft.Text("", size=11.5, color=C["text3"])
+        self.mode_default_hint = ft.Text("", size=12, color=C["accent_text"])
         mode_row = ft.Row(
             [ft.Icon(ft.Icons.TUNE, size=15, color=C["text3"]),
              ft.Text("连接配置", size=14, weight=ft.FontWeight.W_600, color=C["text"]),
              self.mode_default_hint,
              ft.Container(expand=True),
              self.mode_switch],
-            spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=9, vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
         mode_card = UIK.panel(
             [mode_row, self.host_card, self.guest_card, UIK.divider(), bw_row],
@@ -982,23 +987,24 @@ class MCApp:
         )
 
         # ---- 运行状态与主操作 ----
-        self.status_dot = UIK.status_dot(C["text3"], size=9)
-        self.status_text = ft.Text("未启动", size=13.5, color=C["text"], weight=ft.FontWeight.W_500)
+        self.status_dot = UIK.status_dot(C["text3"], size=8)
+        self.status_text = ft.Text("未启动", size=14, color=C["text"], weight=ft.FontWeight.W_600)
         self.btn_start = UIK.primary_button(T("btn_start_host"), ft.Icons.PLAY_ARROW_ROUNDED,
-                                            self._start, height=38)
+                                            self._start, height=38, width=114)
         self.btn_stop = UIK.secondary_button(T("btn_stop"), ft.Icons.STOP_ROUNDED, self._stop,
-                                             disabled=True, height=38)
+                                             disabled=True, height=38, width=78)
         control_card = UIK.panel(
             [ft.Row(
                 [ft.Column(
-                    [ft.Text("连接状态", size=11.5, color=C["text3"]),
+                    [ft.Text("连接状态", size=12, color=C["text2"]),
                      ft.Row([self.status_dot, self.status_text], spacing=8, tight=True,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER)],
-                    spacing=4, tight=True),
+                    spacing=2, tight=True),
                  ft.Container(expand=True), self.btn_stop, self.btn_start],
-                spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)],
-            pad=ft.padding.symmetric(10, 16), spacing=0,
+                spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)],
+            pad=ft.padding.only(16, 0, 16, 0), spacing=0,
         )
+        control_card.height = 61
 
         # ---- 日志（低频信息默认折叠，状态和主操作优先） ----
         self.log_view = ft.ListView(expand=True, auto_scroll=True, spacing=1,
@@ -1007,7 +1013,7 @@ class MCApp:
                                  visible=bool(T("log_placeholder")))
         log_box = ft.Container(
             content=ft.Column([self.log_empty, self.log_view], expand=True, spacing=0),
-            height=128, bgcolor=C["log_bg"], border_radius=UIK.RADIUS["control"],
+            height=128, bgcolor=C["inner"], border_radius=UIK.RADIUS["control"],
             padding=ft.padding.symmetric(8, 10),
         )
         log_trailing = []
@@ -1038,9 +1044,9 @@ class MCApp:
                 self.log_toggle_btn,
             ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             self.log_body,
-        ], pad=14, spacing=8)
+        ], pad=ft.padding.only(16, 11, 16, 11), spacing=8)
 
-        tip = ft.Text(T("tip"), size=11.5, color=C["text3"], visible=bool(T("tip")))
+        tip = ft.Text(T("tip"), size=11.5, color=C["text3"], visible=False)
 
         self.page_col = ft.Container(
             content=ft.Column([home_header, quick_card, mode_card, control_card, log_card, tip],
@@ -1083,23 +1089,33 @@ class MCApp:
             color=C["green"] if admin_ok else C["orange"],
             bg=C["green_soft"] if admin_ok else C["orange_soft"],
             icon=ft.Icons.VERIFIED_USER_OUTLINED if admin_ok else ft.Icons.GPP_MAYBE,
-            size=11.5,
+            size=12,
         )
         admin_chip.visible = bool(chip_label)
         footer = ft.Container(
             content=ft.Row(
                 [admin_chip, ft.Container(expand=True),
-                 ft.Text("Mod 同步仅在双方确认后写入 · 修改前自动备份", size=11.5, color=C["text3"])],
+                 ft.Text("Mod 同步仅在双方确认后写入 · 修改前自动备份", size=12, color=C["text2"])],
                 vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            height=32, padding=ft.padding.only(24, 0, 24, 0), bgcolor=C["bg"],
-            border=ft.border.only(top=ft.BorderSide(1, C["divider"])),
+            height=40, padding=ft.padding.only(24, 0, 32, 8), bgcolor=C["chrome_bar_bg"],
+            border=ft.border.only(top=ft.BorderSide(1, C["chrome_bar_border"])),
         )
         right = ft.Column(
             [ft.Container(content=self.view_stack, expand=True), footer],
             spacing=0, expand=True,
         )
         self._style_nav()
-        page.add(ft.Row([sidebar, right], spacing=0, expand=True))
+        self._glow_top = ft.Container(
+            expand=True,
+            gradient=ft.RadialGradient(colors=["#FFD9C7", "#00FFD9C7"], stops=[0.0, 0.45],
+                                       center=ft.Alignment(-0.6, -0.7), radius=0.55))
+        self._glow_bottom = ft.Container(
+            expand=True,
+            gradient=ft.RadialGradient(colors=["#C9E2FF", "#00C9E2FF"], stops=[0.0, 0.5],
+                                       center=ft.Alignment(0.7, 0.4), radius=0.55))
+        self._update_bg_glow()
+        page.add(ft.Stack([self._glow_top, self._glow_bottom,
+                           ft.Row([sidebar, right], spacing=0, expand=True)], expand=True))
         self._init_mod_panel()
         self._apply_mode(update=False)
         page.update()
@@ -1108,10 +1124,10 @@ class MCApp:
         """设置页：外观主题（立即生效并持久化）+ 权限 / 文件位置 / 帮助展示"""
         def _path_row(k, v):
             return ft.Row(
-                [ft.Text(k, size=12.5, color=C["text2"], width=84),
-                 ft.Text(v, size=12.5, color=C["text"], selectable=True, expand=True,
+                [ft.Text(k, size=12, color=C["text2"], width=110),
+                 ft.Text(v, size=12, color=C["text"], selectable=True, expand=True,
                          font_family=FONT_MONO)],
-                spacing=12, vertical_alignment=ft.CrossAxisAlignment.START,
+                spacing=22, vertical_alignment=ft.CrossAxisAlignment.START,
             )
 
         self.st_perm_val = ft.Text("", size=12.5, color=C["text"], expand=True,
@@ -1132,47 +1148,56 @@ class MCApp:
         # ---- 三套主题风格 × 浅色/深色：即时切换，不重建页面、不丢当前操作状态 ----
         self.style_cards = {}
         self.style_marks = {}
+        self.style_icons = {}
         self.mode_items = {}
         self.theme_current = ft.Text("", size=12, color=C["text2"])
 
         def _style_card(style, title, desc, icon, swatches):
-            mark = ft.Text("●", size=17, color=C["text3"], width=18)
+            mark = ft.Container(width=14, height=14, border_radius=7,
+                                bgcolor="#00000000",
+                                border=ft.border.all(1, C["line_strong"]))
             swatch_line = UIK.locked_color(swatches[4])
             preview = ft.Container(
                 data="keep-colors",
                 content=ft.Row([
-                    ft.Container(width=14, height=14, bgcolor=UIK.locked_color(h),
+                    ft.Container(width=16, height=12, bgcolor=UIK.locked_color(h),
                                  border_radius=4,
                                  border=ft.border.all(1, swatch_line))
                     for h in swatches[:4]
                 ], spacing=3, tight=True),
             )
+            icon_box = ft.Container(
+                content=ft.Icon(icon, size=20, color=C["text"]),
+                width=34, height=34, border_radius=UIK.RADIUS["control"],
+                bgcolor=C["glass_bg_strong"], alignment=ft.alignment.center,
+                shadow=ft.BoxShadow(blur_radius=8, offset=ft.Offset(0, 2),
+                                    color=C["shadow_sm"]),
+            )
             card = ft.Container(
                 content=ft.Row([
-                    ft.Container(
-                        content=ft.Icon(icon, size=17, color=C["text2"]),
-                        width=32, height=32, border_radius=UIK.RADIUS["control"],
-                        bgcolor=C["inner"], alignment=ft.alignment.center,
-                    ),
+                    icon_box,
                     ft.Column([
                         ft.Row([
-                            ft.Text(title, size=13.5, weight=ft.FontWeight.W_600,
+                            ft.Text(title, size=14, weight=ft.FontWeight.W_600,
                                     color=C["text"], no_wrap=True),
                             preview,
                         ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                        ft.Text(desc, size=11.5, color=C["text3"], max_lines=1,
+                        ft.Text(desc, size=12, color=C["text2"], max_lines=1,
                                 overflow=ft.TextOverflow.ELLIPSIS, no_wrap=True),
-                    ], spacing=3, tight=True, expand=True),
+                    ], spacing=1, tight=True, expand=True),
                     mark,
                 ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 on_click=lambda e, s=style: self._set_style(s),
-                bgcolor=C["inner"], border=ft.border.all(1, C["line"]),
-                border_radius=UIK.RADIUS["control"], padding=ft.padding.symmetric(12, 12),
+                on_hover=lambda e, s=style: self._hover_style_card(e, s),
+                bgcolor=C["glass_bg_soft"], border=ft.border.all(1, C["glass_border"]),
+                border_radius=UIK.RADIUS["control"],
+                padding=ft.padding.symmetric(10, 13), height=66,
                 expand=True, ink=True,
             )
             card.data = "theme-style-" + style
             self.style_cards[style] = card
             self.style_marks[style] = mark
+            self.style_icons[style] = icon_box.content
             return card
 
         style_icons = {
@@ -1193,7 +1218,8 @@ class MCApp:
             _item.on_click = lambda e, m=_mode: self._set_theme(m)
             self.mode_items[_mode] = _item
         mode_row = ft.Row([
-            ft.Text("明暗模式", size=12.5, color=C["text2"], weight=ft.FontWeight.W_500),
+            ft.Text("明暗模式", size=12, color=C["text2"]),
+            ft.Container(expand=True),
             UIK.segment_group([self.mode_items["light"], self.mode_items["dark"]]),
         ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)
         appearance_card = UIK.panel([
@@ -1201,28 +1227,32 @@ class MCApp:
                         hint="主题风格 / 明暗模式",
                         trailing=self.theme_current),
             ft.Row(style_cards, spacing=10, vertical_alignment=ft.CrossAxisAlignment.START),
+            UIK.divider(),
             mode_row,
             ft.Text("切换后所有页面、表格、弹窗和窗口标题栏立即同步变化；自动保存，下次启动继续使用。",
-                    size=11.5, color=C["text3"]),
-        ], pad=16, spacing=10)
+                    size=12, color=C["text2"]),
+        ], pad=ft.padding.only(16, 15, 16, 14), spacing=10)
 
-        note = UIK.sub_panel([
-            ft.Row(
-                [ft.Icon(ft.Icons.INFO_OUTLINE, size=15, color=C["text3"]),
+        note = ft.Container(
+            content=ft.Row(
+                [ft.Icon(ft.Icons.INFO_OUTLINE, size=16, color=C["accent_text"]),
                  ft.Text("openp2p.exe 需要管理员权限才能启动隧道（联机与 Mod 管理都一样）。"
                          "在 UAC 提示中点「否」时程序仍会打开，但启动隧道会报 WinError 740。",
                          expand=True,
-                         style=ft.TextStyle(size=12, color=C["text2"], height=1.45))],
-                spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
-        ], pad=10, spacing=0)
+                         style=ft.TextStyle(size=12, color=C["text2"], height=1.5))],
+                spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            bgcolor=C["accent_soft"], border=ft.border.all(1, C["accent_line"]),
+            border_radius=UIK.RADIUS["control"],
+            padding=ft.padding.symmetric(7, 12),
+        )
 
         card_env = UIK.panel([
             UIK.section(ft.Icons.SHIELD_OUTLINED, "权限与运行环境"),
-            UIK.kv_row("软件版本", self.st_version_val, label_width=84),
-            UIK.kv_row("当前权限", self.st_perm_val, label_width=84),
-            UIK.kv_row("openp2p.exe", self.st_exe_val, label_width=84),
+            UIK.kv_row("软件版本", self.st_version_val, label_width=108, spacing=10),
+            UIK.kv_row("当前权限", self.st_perm_val, label_width=108, spacing=10),
+            UIK.kv_row("openp2p.exe", self.st_exe_val, label_width=108, spacing=10),
             note,
-        ], pad=16, spacing=12)
+        ], pad=ft.padding.only(16, 15, 16, 14), spacing=7)
         card_dir = UIK.panel([
             UIK.section(ft.Icons.FOLDER_OUTLINED, "文件位置",
                         trailing=UIK.ghost_button(T("btn_open_log") or "打开运行目录",
@@ -1234,20 +1264,11 @@ class MCApp:
                 _path_row("程序目录", app_dir()),
                 _path_row("Mod 缓存", cache_file),
                 _path_row("Mod 报告", rep_dir),
-            ], spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-        ], pad=16, spacing=14)
-        card_help = UIK.panel([
-            UIK.section(ft.Icons.MENU_BOOK_OUTLINED, "帮助"),
-            ft.Row([
-                UIK.secondary_button(T("btn_tutorial") or "使用教程", ft.Icons.MENU_BOOK_OUTLINED,
-                                     lambda e: self._show_tutorial()),
-                ft.Text("随时可以在「联机中心」右上角或左侧「使用教程」再次打开。", size=12, color=C["text3"],
-                        expand=True),
-            ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        ], pad=16, spacing=12)
+            ], spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+        ], pad=ft.padding.only(16, 15, 16, 14), spacing=7)
         self._refresh_theme_cards()
         return ft.Container(
-            content=ft.Column([header, appearance_card, card_env, card_dir, card_help], spacing=10,
+            content=ft.Column([header, appearance_card, card_env, card_dir], spacing=10,
                               expand=True, scroll=ft.ScrollMode.AUTO),
             expand=True, visible=False, padding=UIK.PAGE_PAD,
         )
@@ -1268,19 +1289,46 @@ class MCApp:
         try:
             for style, card in (getattr(self, "style_cards", None) or {}).items():
                 active = (style == self.theme_style)
-                card.bgcolor = C["primary_soft"] if active else C["inner"]
-                card.border = ft.border.all(1, C["primary"] if active else C["line"])
+                card.bgcolor = C["primary_soft"] if active else C["glass_bg_soft"]
+                card.border = ft.border.all(1, C["primary"] if active else C["glass_border"])
+                card.shadow = (ft.BoxShadow(blur_radius=8, offset=ft.Offset(0, 2),
+                                            color=C["shadow_sm"]) if active else None)
                 mark = self.style_marks.get(style)
                 if mark is not None:
-                    mark.value = "●" if active else "○"
-                    mark.color = C["primary"] if active else C["text3"]
+                    if active:
+                        mark.width = mark.height = 16
+                        mark.border_radius = 8
+                        mark.border = ft.border.all(4, C["primary_soft"])
+                        mark.bgcolor = C["primary"]
+                    else:
+                        mark.width = mark.height = 14
+                        mark.border_radius = 7
+                        mark.border = ft.border.all(1, C["line_strong"])
+                        mark.bgcolor = "#00000000"
+                ic = (getattr(self, "style_icons", None) or {}).get(style)
+                if ic is not None:
+                    ic.color = C["primary"] if active else C["text"]
             for mode, item in (getattr(self, "mode_items", None) or {}).items():
                 UIK.style_segment(item, mode == self.theme)
             if getattr(self, "theme_current", None) is not None:
                 self.theme_current.value = "当前：{} · {}".format(
                     UIK.style_label(self.theme_style),
                     "浅色模式" if self.theme == "light" else "深色模式")
-                self.theme_current.color = C["primary"]
+                self.theme_current.color = C["accent_text"]
+        except Exception:
+            pass
+
+    def _hover_style_card(self, e, style: str) -> None:
+        try:
+            if style == self.theme_style:
+                return
+            card = (getattr(self, "style_cards", None) or {}).get(style)
+            if card is None:
+                return
+            on = str(e.data).strip().lower() in ("true", "1", "yes")
+            card.bgcolor = C["glass_bg_strong"] if on else C["glass_bg_soft"]
+            card.border = ft.border.all(1, C["line_strong"] if on else C["glass_border"])
+            card.update()
         except Exception:
             pass
 
@@ -1388,11 +1436,32 @@ class MCApp:
                 self.mod_mod.apply_theme(old_pal, new_pal)
         except Exception:
             pass
+        try:
+            self._update_bg_glow()
+        except Exception:
+            pass
         self._apply_titlebar_theme()
         try:
             self.page.update()
         except Exception:
             pass
+
+    def _update_bg_glow(self) -> None:
+        """玻璃质感：按 tokens.css 在页面底层铺设两团柔光（其余风格关闭）。"""
+        glass = str(getattr(self, "theme_style", "glass")) == "glass"
+        dark = self.theme == "dark"
+        top = getattr(self, "_glow_top", None)
+        bottom = getattr(self, "_glow_bottom", None)
+        if top is None or bottom is None:
+            return
+        top.visible = glass
+        bottom.visible = glass
+        if dark:
+            top.gradient.colors = ["#33FF8A5C", "#00FF8A5C"]
+            bottom.gradient.colors = ["#2E69A8FF", "#0069A8FF"]
+        else:
+            top.gradient.colors = ["#FFD9C7", "#00FFD9C7"]
+            bottom.gradient.colors = ["#C9E2FF", "#00C9E2FF"]
 
     def _toggle_log(self) -> None:
         self._log_expanded = not self._log_expanded
@@ -1535,9 +1604,9 @@ class MCApp:
             try:
                 on = str(e.data).strip().lower() in ("true", "1", "yes")
                 if self._mode_selected == val:
-                    ctl.bgcolor = C["primary_soft"]
+                    ctl.bgcolor = C["primary"]
                 else:
-                    ctl.bgcolor = C["hover_fill"] if on else "#00000000"
+                    ctl.bgcolor = C["glass_bg_strong"] if on else "#00000000"
                 ctl.update()
             except Exception:
                 pass
@@ -1560,34 +1629,34 @@ class MCApp:
             enabled = (current or not self.running)
             UIK.style_segment(tab, active, enabled=enabled)
             tab.data = "active" if active else ""
-            tab.bgcolor = C["primary_soft"] if active else "#00000000"
+            tab.bgcolor = C["primary"] if active else "#00000000"
             try:
                 icon = tab.content.controls[0] if len(tab.content.controls) > 1 else None
                 text = tab.content.controls[-1]
                 if icon is not None:
-                    icon.color = C["primary"] if active else C["text3"]
-                text.color = C["accent_text"] if active else C["text2"]
-                text.weight = ft.FontWeight.W_600 if active else ft.FontWeight.W_500
+                    icon.color = C["primary_ink"] if active else C["text3"]
+                text.color = C["primary_ink"] if active else C["text2"]
+                text.weight = ft.FontWeight.W_500
             except Exception:
                 pass
 
     def _refresh_quick_tiles(self) -> None:
         for val, refs in (getattr(self, "quick_tiles", {}) or {}).items():
             active = (self._mode_selected == val)
-            refs["tile"].bgcolor = C["primary_soft"] if active else C["panel"]
+            refs["tile"].bgcolor = C["primary_soft"] if active else C["glass_bg_soft"]
             refs["tile"].border = ft.border.all(
-                1, C["primary"] if active else C["line"])
+                1, C["primary"] if active else C["glass_border"])
             refs["tile"].data = "quick-selected" if active else "quick-mode"
-            refs["icon_box"].bgcolor = C["primary_soft"] if active else C["inner"]
-            refs["icon"].color = C["primary"] if active else C["text2"]
-            refs["title"].color = C["accent_text"] if active else C["text"]
-            refs["chevron"].color = C["primary"] if active else C["text3"]
+            refs["icon_box"].bgcolor = C["primary"] if active else C["glass_bg_strong"]
+            refs["icon"].color = C["primary_ink"] if active else C["text2"]
+            refs["title"].color = C["text"]
+            refs["chevron"].color = C["text2"]
             badge = refs.get("badge")
             if badge is not None:
                 badge.visible = (not self._mode_selected) and (self.mode == val)
                 badge.bgcolor = C["inner"]
                 try:
-                    badge.content.color = C["text3"]
+                    badge.content.color = C["text2"]
                 except Exception:
                     pass
 
