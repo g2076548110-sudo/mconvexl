@@ -8,7 +8,7 @@
 - 类型：Windows 桌面应用，Python + Flet 0.28.3，PyInstaller 6.22.3 打包为单文件 EXE
 - 仓库：<https://github.com/g2076548110-sudo/mconvexl>（Public，主分支 `MConVexl`）
 - 本地源码目录：`D:\mcjava联机测试\MCONsubfile`
-- 当前版本：以 `main.py` 中 `APP_VERSION` 为准（当前工作副本为 `v4.14`）
+- 当前版本：以 `main.py` 中 `APP_VERSION` 为准（当前工作副本为 `v4.15`）
 - 运行数据目录：`%LOCALAPPDATA%\MCOn-line\`
   - 设置：`mc_gui_settings.json`
   - Mod 同步/配置备份：`mod_sync_backups\`
@@ -112,7 +112,7 @@ Get-FileHash "D:\mcjava联机测试\dist\MConVexl.exe" -Algorithm SHA256
 - EXE 只放 GitHub Releases，不放进源码仓库；源码仓库只包含源码、资源、文档和必要的 `openp2p.exe`。
 - 不擅自添加开源许可证；不强制覆盖已有远程仓库或已有提交历史。
 - 修改前先看 `git status`；保留用户或其他工具尚未提交的改动，不要执行 `git reset --hard`、`git clean` 或大范围覆盖。
-- 更新 GitHub 时：先检查 `git diff` 与敏感信息，提交必要源码到 `MConVexl`，再按版本规则打 tag 并创建 Release，上传 `MConVexl.exe` 与 `MConVexl.exe.sha256`；验证仓库、Release 和下载链接可用并核对 SHA256。
+- 更新 GitHub 时：先检查 `git diff` 与敏感信息，提交必要源码到 `MConVexl`，再按版本规则打 tag 并创建 Release，上传 `MConVexl.exe` 与 `MConVexl.exe.sha256`，并同步更新仓库根的 `update.json` 更新清单（GitHub 无法访问时应用内更新检查的备用源）；验证仓库、Release 和下载链接可用并核对 SHA256。
 - 当前远程：`https://github.com/g2076548110-sudo/mconvexl.git`。
 
 ## 7. 交付与协作风格

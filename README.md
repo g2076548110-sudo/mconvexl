@@ -2,7 +2,9 @@
 
 MCON（MCOn-line）是一款面向 Windows 的游戏联机辅助工具，当前支持 **游戏联机连接** 与 **《RimWorld》（环世界）Mod 同步 / Mod 对齐**。
 
-当前版本：**v4.14**
+当前版本：**v4.15**
+
+> v4.15：修复**连不上 GitHub 时更新不可用**——更新检查改为多源兜底（GitHub 直连 → gh-proxy 加速镜像 → 仓库 `update.json` 的 raw / jsDelivr CDN 源，某个来源超时、被限流或返回非 JSON 时自动换下一个）；更新包下载同样在直连失败或 SHA-256 不符时自动切换镜像重试；仍连不上时可在「设置 → 版本与更新」点「从本地安装包更新…」，选择手动下载的 `MConVexl.exe`，校验后一键覆盖旧版、清理旧残留并重启。
 
 > v4.14：新增**应用内更新**——启动后自动检查 GitHub 最新正式版，发现新版本时状态栏与设置页出现「一键更新」：下载并校验 SHA-256 后自动覆盖旧 EXE、清理旧版残留文件并重启（也可在「设置 → 版本与更新」中手动检查更新）。
 
@@ -47,7 +49,7 @@ MCON（MCOn-line）是一款面向 Windows 的游戏联机辅助工具，当前�
 
 - 内置「使用教程」：包含《我的世界》Java 版联机教程和《RimWorld》Mod 同步 / 对齐教程。
 - 支持「玻璃质感 / 极简白 / 青石 Slate」三套主题风格与浅色 / 深色模式切换。
-- 支持应用内云端检查更新：自动对比 GitHub Releases 最新正式版，一键下载、校验并覆盖安装，同时清理旧版 EXE 残留与更新临时文件（设置页「版本与更新」也可手动检查）。
+- 支持应用内云端检查更新：自动对比 GitHub Releases 最新正式版，一键下载、校验并覆盖安装，同时清理旧版 EXE 残留与更新临时文件（设置页「版本与更新」也可手动检查）；GitHub 连不上时自动切换 gh-proxy 镜像与 jsDelivr / raw 的 `update.json` 更新清单，下载失败也会换源重试，仍无法联网可用「从本地安装包更新…」手动指定已下载的 EXE。
 - 支持通过 EXE 同目录的 `ui.json` 覆盖界面尺寸与文案参数（可选）。
 
 ## 下载与运行
@@ -155,6 +157,7 @@ python -m PyInstaller -F -w --name MConVexl -i icon.ico main.py --add-data "open
 | `theme_styles.py` | 三套主题风格 × 浅色 / 深色的色板、圆角与预览色定义 |
 | `win_titlebar.py` | Windows 原生标题栏深色 / 浅色适配 |
 | `ui.json` | 可选的界面参数覆盖文件 |
+| `update.json` | 更新清单（GitHub 无法访问时供应用内更新检查的备用源，随每次发布更新） |
 | `openp2p.exe` | 随程序分发和打包的 OpenP2P 运行时 |
 | `icon.ico` / `icon.png` | 程序图标 |
 | `一键打包.bat` | Windows 一键打包脚本 |

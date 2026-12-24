@@ -45,7 +45,7 @@ except Exception:          # pragma: no cover
     tutorial_ui = None
 
 APP_TITLE = "MCOn-line"
-APP_VERSION = "v4.14"
+APP_VERSION = "v4.15"
 
 # 公共 openp2p 令牌（普通玩家无需注册账号）
 DEFAULT_TOKEN = "11602319472897248650"
@@ -399,6 +399,23 @@ def openp2p_matches_bundle() -> bool:
 UPDATE_REPO = "g2076548110-sudo/mconvexl"
 UPDATE_API_URL = "https://api.github.com/repos/g2076548110-sudo/mconvexl/releases/latest"
 UPDATE_ASSET_NAME = "MConVexl.exe"
+UPDATE_BRANCH = "MConVexl"
+UPDATE_MANIFEST_NAME = "update.json"
+# GitHub 直连失败时的加速镜像（前缀 + 原始 GitHub 地址），按顺序尝试
+UPDATE_MIRROR_PREFIXES = (
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+    "https://github.moeyy.xyz/",
+    "https://gh.llkk.cc/",
+)
+# 仓库内 update.json 的 CDN 备用检查源（GitHub API 完全访问不了时使用）
+UPDATE_MANIFEST_CDN_PREFIXES = (
+    "https://cdn.jsdelivr.net/gh/",
+    "https://fastly.jsdelivr.net/gh/",
+    "https://gcore.jsdelivr.net/gh/",
+    "https://testingcf.jsdelivr.net/gh/",
+)
 
 
 def _version_tuple(text: str):
@@ -410,8 +427,29 @@ def _version_tuple(text: str):
 
 
 def update_api_url() -> str:
-    """更新检查地址；设置环境变量 MCON_UPDATE_API 可临时指向镜像/测试服务。"""
+    """更新检查地址；设置环境变量 MCON_UPDATE_API 可临时指向镜像/测试服务（多个地址用 ; 分隔）。"""
     return (os.environ.get("MCON_UPDATE_API") or UPDATE_API_URL).strip()
+
+
+def update_manifest_urls() -> list:
+    """按优先级返回「最新正式版信息」的候选来源：GitHub 直连 → 加速镜像 → 仓库 update.json（raw/镜像/CDN）。"""
+    custom = update_api_url()
+    if custom != UPDATE_API_URL:
+        return [u.strip() for u in custom.split(";") if u.strip()]
+    repo = UPDATE_REPO
+    branch = UPDATE_BRANCH
+    raw_url = "https://raw.githubusercontent.com/{}/{}/{}".format(repo, branch, UPDATE_MANIFEST_NAME)
+    urls = [UPDATE_API_URL]
+    # gh-proxy 实测可用，紧跟官方 API 之后尝试
+    urls.append(UPDATE_MIRROR_PREFIXES[0] + UPDATE_API_URL)
+    urls.append(raw_url)
+    urls.append(UPDATE_MIRROR_PREFIXES[0] + raw_url)
+    for p in UPDATE_MANIFEST_CDN_PREFIXES:
+        urls.append("{}{}@{}/{}".format(p, repo, branch, UPDATE_MANIFEST_NAME))
+    for p in UPDATE_MIRROR_PREFIXES[1:]:
+        urls.append(p + UPDATE_API_URL)
+        urls.append(p + raw_url)
+    return urls
 
 
 def _update_http_get(url: str, timeout: float = 10.0):
@@ -423,9 +461,24 @@ def _update_http_get(url: str, timeout: float = 10.0):
 
 
 def fetch_latest_release(timeout: float = 8.0) -> dict:
-    """读取 GitHub Releases 的 latest 最新正式版信息。"""
-    with _update_http_get(update_api_url(), timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+    """读取最新正式版信息；某个来源不可用（GitHub 连不上 / 被限流 / 返回非 JSON）时自动换下一个来源。"""
+    last_err = None
+    deadline = time.time() + max(12.0, timeout * 5.0)
+    for url in update_manifest_urls():
+        remain = deadline - time.time()
+        if remain <= 0.5:
+            break
+        try:
+            with _update_http_get(url, timeout=min(timeout, max(1.0, remain))) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+            if isinstance(data, dict) and data.get("tag_name"):
+                return data
+            last_err = ValueError("更新源返回的内容不正确")
+        except Exception as ex:
+            last_err = ex
+            continue
+    raise IOError("无法连接更新服务器（已尝试 GitHub 与镜像）：{}".format(
+        str(last_err or "timeout")[:120]))
 
 
 def find_update_asset(release: dict, name: str = UPDATE_ASSET_NAME) -> dict:
@@ -462,47 +515,98 @@ def update_available(release: dict, current: str = None):
                 break
     return {"version": tag, "tag_name": tag, "asset_url": url, "size": int(asset.get("size") or 0),
             "sha256": sha, "notes": str(release.get("body") or ""),
-            "html_url": str(release.get("html_url") or "")}
+            "html_url": str(release.get("html_url") or ""),
+            "mirror_urls": list(release.get("mirror_urls") or [])}
+
+
+def update_download_urls(info: dict) -> list:
+    """返回更新包的下载候选地址：清单给出的直连地址 → 各 GitHub 加速镜像 → 备用地址。"""
+    out = []
+
+    def _add(u):
+        u = str(u or "").strip()
+        if u and u not in out:
+            out.append(u)
+
+    base = str(info.get("asset_url") or "").strip()
+    _add(base)
+    if base.startswith("https://github.com/"):
+        for p in UPDATE_MIRROR_PREFIXES:
+            _add(p + base)
+    for u in info.get("mirror_urls") or []:
+        _add(u)
+    return out
 
 
 def download_update(info: dict, dest_dir: str, progress=None) -> str:
-    """下载更新包到 dest_dir 并校验 SHA-256，返回校验通过的本地 EXE 路径。"""
+    """下载更新包并校验 SHA-256，返回校验通过的本地 EXE 路径；某个来源失败或内容不符时自动换下一个镜像。"""
     if not info.get("sha256"):
         raise IOError("发布缺少 SHA-256 校验信息，已取消更新")
+    urls = update_download_urls(info)
+    if not urls:
+        raise IOError("更新包没有可用的下载地址")
     os.makedirs(dest_dir, exist_ok=True)
     safe = re.sub(r"[^0-9A-Za-z._-]", "_", str(info.get("version") or "new"))
     final = os.path.join(dest_dir, "MConVexl-{}.exe".format(safe))
     part = final + ".part"
-    h = hashlib.sha256()
-    got = 0
     total = int(info.get("size") or 0)
-    try:
-        with _update_http_get(str(info["asset_url"]), timeout=30.0) as r, open(part, "wb") as f:
-            while True:
-                chunk = r.read(256 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                h.update(chunk)
-                got += len(chunk)
-                if progress is not None:
-                    try:
-                        progress(got, total)
-                    except Exception:
-                        pass
-        if got < MIN_EXE_SIZE:
-            raise IOError("更新包不完整（{} 字节）".format(got))
-        if h.hexdigest().lower() != str(info["sha256"]).lower():
-            raise IOError("更新包 SHA-256 校验失败，已取消更新")
-        os.replace(part, final)
-    except Exception:
+    last_err = None
+    for url in urls:
+        h = hashlib.sha256()
+        got = 0
         try:
-            if os.path.exists(part):
-                os.remove(part)
-        except OSError:
-            pass
-        raise
-    return final
+            with _update_http_get(url, timeout=30.0) as r, open(part, "wb") as f:
+                while True:
+                    chunk = r.read(256 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    h.update(chunk)
+                    got += len(chunk)
+                    if progress is not None:
+                        try:
+                            progress(got, total)
+                        except Exception:
+                            pass
+            if got < MIN_EXE_SIZE:
+                raise IOError("更新包不完整（{} 字节）".format(got))
+            if total and got != total:
+                raise IOError("更新包大小不符（{}/{} 字节）".format(got, total))
+            if h.hexdigest().lower() != str(info["sha256"]).lower():
+                raise IOError("SHA-256 校验未通过")
+            os.replace(part, final)
+            return final
+        except Exception as ex:
+            last_err = ex
+            try:
+                if os.path.exists(part):
+                    os.remove(part)
+            except OSError:
+                pass
+            continue
+    raise IOError("更新包下载失败（已尝试 {} 个来源）：{}".format(len(urls), str(last_err or "")))
+
+
+def local_update_package_info(path: str) -> dict:
+    """校验用户手动选择的本地安装包（存在、足够大、是 PE 可执行文件）并计算 SHA-256。"""
+    p = os.path.abspath(str(path or ""))
+    if not p or not os.path.isfile(p):
+        raise ValueError("找不到所选文件")
+    size = os.path.getsize(p)
+    if size < MIN_EXE_SIZE:
+        raise ValueError("这个文件不像是 MCON 安装包（{} 字节，过小）".format(size))
+    try:
+        with open(p, "rb") as f:
+            magic = f.read(2)
+    except OSError as ex:
+        raise ValueError("无法读取所选文件：{}".format(ex))
+    if magic != b"MZ":
+        raise ValueError("这个文件不是 Windows 可执行文件（.exe）")
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return {"path": p, "name": os.path.basename(p), "size": size, "sha256": h.hexdigest()}
 
 
 _UPDATE_BAT = r"""@echo off
@@ -926,6 +1030,9 @@ class MCApp:
         self._update_info = None
         self._update_progress = 0
         self._update_error = ""
+        self._pending_local_update = None
+        self._local_update_picker = None
+        self._local_update_dialog = None
 
         self._build()
         self.add_log("[gui] MCOn-line 启动 · 管理员={} · openp2p就绪={}".format(
@@ -1377,6 +1484,11 @@ class MCApp:
             gradient=ft.RadialGradient(colors=["#C9E2FF", "#00C9E2FF"], stops=[0.0, 0.5],
                                        center=ft.Alignment(0.7, 0.4), radius=0.55))
         self._update_bg_glow()
+        try:
+            self._local_update_picker = ft.FilePicker(on_result=self._on_update_local_result)
+            self.page.overlay.append(self._local_update_picker)
+        except Exception:
+            self._local_update_picker = None
         page.add(ft.Stack([self._glow_top, self._glow_bottom,
                            ft.Row([sidebar, right], spacing=0, expand=True)], expand=True))
         self._init_mod_panel()
@@ -1529,15 +1641,19 @@ class MCApp:
             UIK.kv_row("openp2p.exe", self.st_exe_val, label_width=108, spacing=10),
             note,
         ], pad=ft.padding.only(16, 15, 16, 14), spacing=7)
+        self.st_update_local_btn = UIK.ghost_button(
+            "从本地安装包更新…", on_click=self._on_update_local_click,
+            icon=ft.Icons.UPLOAD_FILE, size=12, height=28)
         card_update = UIK.panel([
             UIK.section(ft.Icons.SYSTEM_UPDATE_ALT, "版本与更新", hint="应用内云端检查 · 一键覆盖安装"),
-            ft.Row([self.st_update_btn, self.st_update_apply_btn, ft.Container(expand=True),
-                    self.st_update_val],
+            ft.Row([self.st_update_btn, self.st_update_apply_btn, self.st_update_local_btn,
+                    ft.Container(expand=True), self.st_update_val],
                    spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             self.st_update_progress,
             self.st_update_notes,
-            ft.Text("启动时自动检查 GitHub 最新正式版；发现新版本可一键下载，经 SHA-256 校验后自动"
-                    "覆盖旧 EXE、清理旧版残留并重启。发布页：github.com/g2076548110-sudo/mconvexl/releases",
+            ft.Text("启动时自动检查最新正式版：GitHub 直连不可用时自动尝试 gh-proxy 镜像与 CDN 清单，下载失败也会自动换源；"
+                    "经 SHA-256 校验后覆盖旧 EXE、清理旧版残留并重启。若所有来源都连不上，可手动下载安装包后用「从本地安装包更新…」。"
+                    "发布页：github.com/g2076548110-sudo/mconvexl/releases",
                     size=12, color=C["text2"], style=ft.TextStyle(height=1.45)),
         ], pad=ft.padding.only(16, 15, 16, 14), spacing=7)
         card_dir = UIK.panel([
@@ -1684,6 +1800,142 @@ class MCApp:
         except Exception:
             os._exit(0)
 
+    def _update_guard_ready(self) -> bool:
+        """一键更新（云端/本地）前的通用检查：打包版 / 未在联机 / 无 Mod 任务。"""
+        if not getattr(sys, "frozen", False):
+            self._toast("源码运行模式不支持一键更新，请使用正式发布的 EXE")
+            return False
+        if self.running:
+            self._toast("请先停止当前联机，再更新")
+            return False
+        try:
+            busy = bool(getattr(self.mod_mod, "_busy", False)) if self.mod_mod is not None else False
+        except Exception:
+            busy = False
+        if busy:
+            self._toast("请先结束 Mod 对齐 / 同步任务，再更新")
+            return False
+        return True
+
+    def _on_update_local_click(self, e=None) -> None:
+        """选择本地已下载的 MConVexl.exe 作为更新包（连不上 GitHub / 镜像时的兜底）。"""
+        st = getattr(self, "_update_state", "idle")
+        if st in ("checking", "downloading", "verifying", "applying"):
+            self._toast("正在检查或下载更新，请稍候再试")
+            return
+        if not self._update_guard_ready():
+            return
+        picker = getattr(self, "_local_update_picker", None)
+        if picker is None:
+            self._toast("当前环境不支持选择本地文件")
+            return
+        try:
+            picker.pick_files(dialog_title="选择已下载的 MConVexl 安装包（.exe）",
+                              file_type=ft.FilePickerFileType.CUSTOM,
+                              allowed_extensions=["exe"], allow_multiple=False)
+        except Exception as ex:
+            self._toast("无法打开文件选择框：{}".format(ex))
+
+    def _on_update_local_result(self, e) -> None:
+        """文件选择框回调：校验所选 EXE 并弹出覆盖确认框。"""
+        try:
+            files = list(getattr(e, "files", None) or [])
+            if not files:
+                return
+            path = str(getattr(files[0], "path", "") or "")
+            if not path:
+                self._toast("无法读取所选文件路径")
+                return
+            try:
+                cur = os.path.normcase(os.path.abspath(sys.executable))
+                if os.path.normcase(os.path.abspath(path)) == cur:
+                    self._toast("这是当前正在运行的程序，请选择新下载的安装包")
+                    return
+                info = local_update_package_info(path)
+            except Exception as ex:
+                self._toast(str(ex) or "所选文件不可用")
+                return
+            self._pending_local_update = info
+            content = ft.Column([
+                ft.Text("将用所选文件覆盖当前版本 {} 并重启：".format(APP_VERSION),
+                        size=13, color=C["text"]),
+                ft.Text("文件：{}".format(info["name"]), size=12.5, color=C["text"]),
+                ft.Text("大小：{:.1f} MB".format(info["size"] / 1048576.0), size=12.5, color=C["text"]),
+                ft.Text("SHA-256：", size=12.5, color=C["text"]),
+                ft.Text(info["sha256"], size=11.5, color=C["text2"], selectable=True,
+                        font_family=FONT_MONO),
+                ft.Text("请确认文件来自可信渠道（官方发布页 / 管理员）。设置与数据会保留。",
+                        size=12, color=C["text2"]),
+            ], tight=True, spacing=6, width=520)
+            dlg = ft.AlertDialog(
+                modal=True,
+                title=ft.Text("从本地安装包更新", size=16, weight=ft.FontWeight.W_600),
+                content=content,
+                actions=[
+                    ft.TextButton("取消", on_click=lambda e: self._close_local_update_dialog()),
+                    ft.FilledButton("确认覆盖并重启", on_click=lambda e: self._apply_local_update()),
+                ],
+                actions_alignment=ft.MainAxisAlignment.END,
+            )
+            self._local_update_dialog = dlg
+            self.page.open(dlg)
+        except Exception as ex:
+            self._toast("无法打开本地更新确认框：{}".format(ex))
+
+    def _close_local_update_dialog(self) -> None:
+        try:
+            dlg = getattr(self, "_local_update_dialog", None)
+            if dlg is not None:
+                self.page.close(dlg)
+        except Exception:
+            pass
+
+    def _apply_local_update(self) -> None:
+        """把选中的本地安装包复制到 updates 目录并交给覆盖脚本，随后退出重启。"""
+        info = getattr(self, "_pending_local_update", None)
+        self._close_local_update_dialog()
+        if not info:
+            return
+        if not self._update_guard_ready():
+            return
+        upd_dir = os.path.join(runtime_dir(), "updates")
+        dst = os.path.join(upd_dir, "MConVexl-local-{}.exe".format(time.strftime("%Y%m%d_%H%M%S")))
+        try:
+            os.makedirs(upd_dir, exist_ok=True)
+            with open(info["path"], "rb") as srcf, open(dst, "wb") as outf:
+                while True:
+                    chunk = srcf.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    outf.write(chunk)
+            if os.path.getsize(dst) < MIN_EXE_SIZE:
+                raise IOError("复制后的安装包不完整")
+        except Exception as ex:
+            self._toast("无法准备本地安装包：{}".format(ex))
+            return
+        self._update_state = "applying"
+        self._update_progress = 100
+        self._refresh_update_ui()
+        try:
+            self.page.update()
+        except Exception:
+            pass
+        ok, msg = stage_update_apply(dst, args=list(sys.argv[1:]))
+        if not ok:
+            self._update_error = msg
+            self._update_state = "error"
+            self._refresh_update_ui()
+            try:
+                self.page.update()
+            except Exception:
+                pass
+            return
+        time.sleep(0.8)
+        try:
+            self.shutdown()
+        except Exception:
+            os._exit(0)
+
     def _refresh_update_ui(self) -> None:
         try:
             st = getattr(self, "_update_state", "idle")
@@ -1707,6 +1959,9 @@ class MCApp:
             for b in (getattr(self, "update_check_btn", None), getattr(self, "st_update_btn", None)):
                 if b is not None:
                     b.disabled = busy
+            lb = getattr(self, "st_update_local_btn", None)
+            if lb is not None:
+                lb.disabled = busy
             avail = (st == "available")
             for b in (getattr(self, "update_apply_btn", None), getattr(self, "st_update_apply_btn", None)):
                 if b is not None:

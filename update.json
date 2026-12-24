@@ -1,0 +1,21 @@
+{
+  "tag_name": "v4.15",
+  "name": "MCON v4.15",
+  "body": "### v4.15 — GitHub 连不上时的更新兜底\n\n- 更新检查多源兜底：GitHub API 直连 → gh-proxy 加速镜像 → 仓库 `update.json` 的 raw / 镜像 / jsDelivr CDN 源；某个来源超时、被限流或返回非 JSON（例如被代理拦截返回网页）时自动换下一个来源。\n- 更新包下载多源兜底：直连失败、更新包不完整、大小不符或 SHA-256 校验未通过时自动切换镜像重试，最终仍以 SHA-256 校验通过为准。\n- 设置 →「版本与更新」新增「从本地安装包更新…」：选择手动下载好的 `MConVexl.exe`，显示大小与 SHA-256 并确认后，一键覆盖旧版、清理旧版残留文件并自动重启；设置与数据保留。\n- 仓库新增 `update.json` 更新清单，GitHub API 访问不了时应用内也能发现新版本；发布新版本时会一并更新。",
+  "html_url": "https://github.com/g2076548110-sudo/mconvexl/releases/tag/v4.15",
+  "published_at": "2026-12-24T12:55:00Z",
+  "assets": [
+    {
+      "name": "MConVexl.exe",
+      "size": 55864646,
+      "digest": "sha256:9da3f3e7c5d17a8b95981c03a09017a3946a25400cc8ce78dcfa95062dd204cd",
+      "browser_download_url": "https://github.com/g2076548110-sudo/mconvexl/releases/download/v4.15/MConVexl.exe"
+    },
+    {
+      "name": "MConVexl.exe.sha256",
+      "size": 78,
+      "digest": "sha256:11b8307abd2b4310126eabe6f0d78977cbdb4f29b9e79f4f207ff7b95a9d0d1b",
+      "browser_download_url": "https://github.com/g2076548110-sudo/mconvexl/releases/download/v4.15/MConVexl.exe.sha256"
+    }
+  ]
+}
