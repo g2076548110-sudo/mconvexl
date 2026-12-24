@@ -22,6 +22,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 import flet as ft
 
@@ -43,7 +45,7 @@ except Exception:          # pragma: no cover
     tutorial_ui = None
 
 APP_TITLE = "MCOn-line"
-APP_VERSION = "v4.13"
+APP_VERSION = "v4.14"
 
 # 公共 openp2p 令牌（普通玩家无需注册账号）
 DEFAULT_TOKEN = "11602319472897248650"
@@ -393,6 +395,208 @@ def openp2p_matches_bundle() -> bool:
     return hashlib.sha256(data).hexdigest() == _sha256_file(target)
 
 
+# ---------------- 应用内更新（GitHub Release 云端推送 + 一键覆盖安装） ----------------
+UPDATE_REPO = "g2076548110-sudo/mconvexl"
+UPDATE_API_URL = "https://api.github.com/repos/g2076548110-sudo/mconvexl/releases/latest"
+UPDATE_ASSET_NAME = "MConVexl.exe"
+
+
+def _version_tuple(text: str):
+    """把 'v4.14' / '4.14.1' 这样的版本号解析成可比较的整数元组；解析失败返回 ()。"""
+    m = re.match(r"^\s*[vV]?(\d+(?:\.\d+){0,3})", str(text or ""))
+    if not m:
+        return ()
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def update_api_url() -> str:
+    """更新检查地址；设置环境变量 MCON_UPDATE_API 可临时指向镜像/测试服务。"""
+    return (os.environ.get("MCON_UPDATE_API") or UPDATE_API_URL).strip()
+
+
+def _update_http_get(url: str, timeout: float = 10.0):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "MConVexl-Update/{}/Windows".format(APP_VERSION),
+        "Accept": "application/vnd.github+json, application/octet-stream",
+    })
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def fetch_latest_release(timeout: float = 8.0) -> dict:
+    """读取 GitHub Releases 的 latest 最新正式版信息。"""
+    with _update_http_get(update_api_url(), timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def find_update_asset(release: dict, name: str = UPDATE_ASSET_NAME) -> dict:
+    for a in (release or {}).get("assets") or []:
+        if str(a.get("name") or "").lower() == str(name).lower():
+            return a or {}
+    return {}
+
+
+def update_available(release: dict, current: str = None):
+    """有新正式版且带 EXE 资源时返回 info（含版本/下载地址/SHA-256），否则返回 None。"""
+    cur = _version_tuple(APP_VERSION if current is None else current)
+    tag = str((release or {}).get("tag_name") or "").strip()
+    ver = _version_tuple(tag)
+    asset = find_update_asset(release) if release else {}
+    if not cur or not ver or not asset or ver <= cur:
+        return None
+    raw_digest = str(asset.get("digest") or "").strip().lower()
+    sha = raw_digest.split("sha256:", 1)[1].strip() if raw_digest.startswith("sha256:") else ""
+    url = str(asset.get("browser_download_url") or "")
+    if not url:
+        return None
+    if not sha:
+        # 老版本 Release 没有 digest 字段时，回退读取同名的 .sha256 资源
+        for a in release.get("assets") or []:
+            if str(a.get("name") or "").lower() == (UPDATE_ASSET_NAME + ".sha256").lower():
+                try:
+                    with _update_http_get(str(a.get("browser_download_url") or ""), timeout=8.0) as r:
+                        parts = r.read(4096).decode("utf-8", "replace").split()
+                    if parts and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+                        sha = parts[0].lower()
+                except Exception:
+                    pass
+                break
+    return {"version": tag, "tag_name": tag, "asset_url": url, "size": int(asset.get("size") or 0),
+            "sha256": sha, "notes": str(release.get("body") or ""),
+            "html_url": str(release.get("html_url") or "")}
+
+
+def download_update(info: dict, dest_dir: str, progress=None) -> str:
+    """下载更新包到 dest_dir 并校验 SHA-256，返回校验通过的本地 EXE 路径。"""
+    if not info.get("sha256"):
+        raise IOError("发布缺少 SHA-256 校验信息，已取消更新")
+    os.makedirs(dest_dir, exist_ok=True)
+    safe = re.sub(r"[^0-9A-Za-z._-]", "_", str(info.get("version") or "new"))
+    final = os.path.join(dest_dir, "MConVexl-{}.exe".format(safe))
+    part = final + ".part"
+    h = hashlib.sha256()
+    got = 0
+    total = int(info.get("size") or 0)
+    try:
+        with _update_http_get(str(info["asset_url"]), timeout=30.0) as r, open(part, "wb") as f:
+            while True:
+                chunk = r.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                got += len(chunk)
+                if progress is not None:
+                    try:
+                        progress(got, total)
+                    except Exception:
+                        pass
+        if got < MIN_EXE_SIZE:
+            raise IOError("更新包不完整（{} 字节）".format(got))
+        if h.hexdigest().lower() != str(info["sha256"]).lower():
+            raise IOError("更新包 SHA-256 校验失败，已取消更新")
+        os.replace(part, final)
+    except Exception:
+        try:
+            if os.path.exists(part):
+                os.remove(part)
+        except OSError:
+            pass
+        raise
+    return final
+
+
+_UPDATE_BAT = r"""@echo off
+setlocal EnableExtensions
+set "LOG=%MCON_UPDATE_LOG%"
+echo [%date% %time%] updater start >> "%LOG%"
+set /a tries=0
+:mvloop
+set /a tries+=1
+move /Y "%MCON_UPDATE_NEW%" "%MCON_UPDATE_TARGET%" >> "%LOG%" 2>&1
+if not errorlevel 1 goto replaced
+if %tries% GEQ 120 goto fallback
+ping -n 2 127.0.0.1 >NUL
+goto mvloop
+:fallback
+copy /Y "%MCON_UPDATE_NEW%" "%MCON_UPDATE_TARGET%" >> "%LOG%" 2>&1
+if errorlevel 1 echo [%date% %time%] replace failed >> "%LOG%"
+goto cleanup
+:replaced
+echo [%date% %time%] replaced >> "%LOG%"
+
+:cleanup
+for %%F in ("%MCON_UPDATE_TARGET%.old" "%MCON_UPDATE_TARGET%.part" "%MCON_UPDATE_TARGET%.bak") do if exist "%%~F" del /F /Q "%%~F" >> "%LOG%" 2>&1
+for %%F in ("%MCON_UPDATE_DIR%\main.exe" "%MCON_UPDATE_DIR%\main_new.exe" "%MCON_UPDATE_DIR%\main.exe.sha256" "%MCON_UPDATE_DIR%\main_new.exe.sha256" "%MCON_UPDATE_DIR%\MConVexl.exe.old" "%MCON_UPDATE_DIR%\MConVexl.exe.part") do if exist "%%~F" del /F /Q "%%~F" >> "%LOG%" 2>&1
+if exist "%MCON_UPDATE_UPDATES%\*.part" del /F /Q "%MCON_UPDATE_UPDATES%\*.part" >> "%LOG%" 2>&1
+echo [%date% %time%] launch >> "%LOG%"
+start "" "%MCON_UPDATE_TARGET%" %MCON_UPDATE_ARGS%
+echo [%date% %time%] done >> "%LOG%"
+(goto) 2>nul & del /F /Q "%~f0" >nul 2>&1
+"""
+
+
+def stage_update_apply(new_exe: str, target_exe: str = None, args=None):
+    """安排「主进程退出 → 覆盖安装 → 清理旧版残留 → 重新启动」；返回 (ok, msg)。"""
+    if os.name != "nt":
+        return False, "一键更新仅支持 Windows"
+    if getattr(sys, "frozen", False):
+        target = os.path.abspath(target_exe or sys.executable)
+    else:
+        target = os.path.abspath(target_exe or "")
+    if not target or not os.path.isfile(target):
+        return False, "当前不是打包版，无法覆盖安装"
+    if not os.path.isfile(new_exe):
+        return False, "更新包不存在"
+    upd_dir = os.path.dirname(os.path.abspath(new_exe))
+    bat = os.path.join(upd_dir, "apply_update.bat")
+    log = os.path.join(upd_dir, "apply_update.log")
+    try:
+        with open(bat, "wb") as f:
+            f.write(_UPDATE_BAT.replace("\r\n", "\n").replace("\n", "\r\n").encode("ascii"))
+        env = os.environ.copy()
+        env.update({
+            "MCON_UPDATE_NEW": os.path.abspath(new_exe),
+            "MCON_UPDATE_TARGET": target,
+            "MCON_UPDATE_DIR": os.path.dirname(target),
+            "MCON_UPDATE_UPDATES": upd_dir,
+            "MCON_UPDATE_PID": str(os.getpid()),
+            "MCON_UPDATE_LOG": log,
+            "MCON_UPDATE_ARGS": subprocess.list2cmdline(list(args or [])),
+        })
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(["cmd.exe", "/c", bat], env=env, cwd=upd_dir,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=flags, close_fds=True)
+        return True, ""
+    except Exception as ex:
+        return False, str(ex)
+
+
+def _clean_update_leftovers() -> None:
+    """启动时清理旧版本遗留：更新下载目录里的临时文件，以及旧命名/旧版本的 EXE 残留。"""
+    try:
+        upd = os.path.join(runtime_dir(), "updates")
+        if os.path.isdir(upd):
+            for fn in os.listdir(upd):
+                low = fn.lower()
+                if low.endswith((".part", ".tmp", ".bat", ".log", ".exe", ".sha256")):
+                    try:
+                        os.remove(os.path.join(upd, fn))
+                    except OSError:
+                        pass
+        d = app_dir()
+        for name in ("MConVexl.exe.old", "MConVexl.exe.part", "main.exe", "main_new.exe",
+                     "main.exe.sha256", "main_new.exe.sha256", "main.exe.bak", "main_new.exe.bak"):
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+
 def settings_path() -> str:
     return os.path.join(runtime_dir(), "mc_gui_settings.json")
 
@@ -717,6 +921,11 @@ class MCApp:
         C.clear()
         C.update(UIK.palette(self.theme))
         self._log_expanded = False
+        # 应用内更新状态（云端检查 GitHub 最新 Release；一键覆盖安装）
+        self._update_state = "idle"
+        self._update_info = None
+        self._update_progress = 0
+        self._update_error = ""
 
         self._build()
         self.add_log("[gui] MCOn-line 启动 · 管理员={} · openp2p就绪={}".format(
@@ -731,6 +940,7 @@ class MCApp:
         if not self.engine_ready or not openp2p_matches_bundle():
             threading.Thread(target=self._prepare_engine, daemon=True).start()
         atexit.register(self.shutdown)
+        threading.Thread(target=self._update_auto_check, daemon=True).start()
 
     # ---------- 构造界面 ----------
     def _build(self) -> None:
@@ -1135,11 +1345,21 @@ class MCApp:
             size=12,
         )
         admin_chip.visible = bool(chip_label)
+        # 应用内更新：底部状态栏常驻「检查更新」；发现新版本时出现「一键更新」按钮
+        self.update_status_text = ft.Text("", size=12, color=C["text2"])
+        self.update_check_btn = UIK.ghost_button(
+            "检查更新", on_click=self._on_update_check_click,
+            icon=ft.Icons.CLOUD_DOWNLOAD_OUTLINED, size=12, height=28)
+        self.update_apply_btn = UIK.primary_button(
+            "", on_click=self._on_update_apply_click,
+            icon=ft.Icons.ROCKET_LAUNCH_OUTLINED, height=28)
+        self.update_apply_btn.visible = False
         footer = ft.Container(
             content=ft.Row(
-                [admin_chip, ft.Container(expand=True),
+                [admin_chip, ft.Container(width=6), self.update_status_text,
+                 self.update_check_btn, self.update_apply_btn, ft.Container(expand=True),
                  ft.Text("Mod 同步仅在双方确认后写入 · 修改前自动备份", size=12, color=C["text2"])],
-                vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             height=40, padding=ft.padding.only(24, 0, 32, 8), bgcolor=C["chrome_bar_bg"],
             border=ft.border.only(top=ft.BorderSide(1, C["chrome_bar_border"])),
         )
@@ -1161,6 +1381,7 @@ class MCApp:
                            ft.Row([sidebar, right], spacing=0, expand=True)], expand=True))
         self._init_mod_panel()
         self._apply_mode(update=False)
+        self._refresh_update_ui()
         page.update()
 
     def _build_settings_view(self) -> ft.Container:
@@ -1179,6 +1400,18 @@ class MCApp:
                                   font_family=FONT_MONO)
         self.st_version_val = ft.Text(APP_VERSION, size=12.5, color=C["text"],
                                       expand=True, weight=ft.FontWeight.W_500)
+        self.st_update_val = ft.Text("", size=12, color=C["text2"])
+        self.st_update_btn = UIK.secondary_button(
+            "检查更新", on_click=self._on_update_check_click,
+            icon=ft.Icons.SYSTEM_UPDATE_ALT, height=28)
+        self.st_update_apply_btn = UIK.primary_button(
+            "一键更新", on_click=self._on_update_apply_click,
+            icon=ft.Icons.ROCKET_LAUNCH_OUTLINED, height=28)
+        self.st_update_apply_btn.visible = False
+        self.st_update_progress = ft.ProgressBar(value=0, height=4, color=C["primary"],
+                                                  bgcolor=C["line"], visible=False)
+        self.st_update_notes = ft.Text("", size=12, color=C["text2"], visible=False,
+                                       style=ft.TextStyle(height=1.4))
         run_dir = runtime_dir()
         rep_dir = os.path.join(run_dir, "mod_reports")
         cache_file = os.path.join(run_dir, "mod_align_cache.json")
@@ -1296,6 +1529,17 @@ class MCApp:
             UIK.kv_row("openp2p.exe", self.st_exe_val, label_width=108, spacing=10),
             note,
         ], pad=ft.padding.only(16, 15, 16, 14), spacing=7)
+        card_update = UIK.panel([
+            UIK.section(ft.Icons.SYSTEM_UPDATE_ALT, "版本与更新", hint="应用内云端检查 · 一键覆盖安装"),
+            ft.Row([self.st_update_btn, self.st_update_apply_btn, ft.Container(expand=True),
+                    self.st_update_val],
+                   spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            self.st_update_progress,
+            self.st_update_notes,
+            ft.Text("启动时自动检查 GitHub 最新正式版；发现新版本可一键下载，经 SHA-256 校验后自动"
+                    "覆盖旧 EXE、清理旧版残留并重启。发布页：github.com/g2076548110-sudo/mconvexl/releases",
+                    size=12, color=C["text2"], style=ft.TextStyle(height=1.45)),
+        ], pad=ft.padding.only(16, 15, 16, 14), spacing=7)
         card_dir = UIK.panel([
             UIK.section(ft.Icons.FOLDER_OUTLINED, "文件位置",
                         trailing=UIK.ghost_button(T("btn_open_log") or "打开运行目录",
@@ -1311,10 +1555,182 @@ class MCApp:
         ], pad=ft.padding.only(16, 15, 16, 14), spacing=7)
         self._refresh_theme_cards()
         return ft.Container(
-            content=ft.Column([header, appearance_card, card_env, card_dir], spacing=10,
+            content=ft.Column([header, appearance_card, card_env, card_update, card_dir], spacing=10,
                               expand=True, scroll=ft.ScrollMode.AUTO),
             expand=True, visible=False, padding=UIK.PAGE_PAD,
         )
+
+    # ---------- 应用内更新：云端检查 / 一键覆盖安装 / 清理旧版 ----------
+    def _on_update_check_click(self, e=None) -> None:
+        self._start_update_check(manual=True)
+
+    def _update_auto_check(self) -> None:
+        """启动后静默检查一次最新正式版（不阻塞界面，不弹提示）。"""
+        time.sleep(2.5)
+        self._start_update_check(manual=False)
+
+    def _start_update_check(self, manual: bool = False) -> None:
+        st = getattr(self, "_update_state", "idle")
+        if st in ("checking", "downloading", "verifying", "applying"):
+            return
+        if st == "available" and not manual:
+            return
+        self._update_state = "checking"
+        self._update_error = ""
+        self._refresh_update_ui()
+        try:
+            self.page.update()
+        except Exception:
+            pass
+        threading.Thread(target=self._update_check_worker, args=(bool(manual),), daemon=True).start()
+
+    def _update_check_worker(self, manual: bool = False) -> None:
+        try:
+            rel = fetch_latest_release(timeout=8.0)
+            info = update_available(rel)
+            if info:
+                self._update_info = info
+                self._update_state = "available"
+            else:
+                self._update_info = None
+                self._update_state = "uptodate"
+        except Exception as ex:
+            self._update_error = str(ex) or ex.__class__.__name__
+            self._update_state = "error"
+        self._refresh_update_ui()
+        try:
+            self.page.update()
+        except Exception:
+            pass
+
+    def _on_update_apply_click(self, e=None) -> None:
+        info = getattr(self, "_update_info", None)
+        if getattr(self, "_update_state", "idle") != "available" or not info:
+            return
+        if not getattr(sys, "frozen", False):
+            self._toast("源码运行模式不支持一键更新，请使用正式发布的 EXE")
+            return
+        if self.running:
+            self._toast("请先停止当前联机，再一键更新")
+            return
+        try:
+            busy = bool(getattr(self.mod_mod, "_busy", False)) if self.mod_mod is not None else False
+        except Exception:
+            busy = False
+        if busy:
+            self._toast("请先结束 Mod 对齐 / 同步任务，再一键更新")
+            return
+        self._update_state = "downloading"
+        self._update_progress = 0
+        self._refresh_update_ui()
+        try:
+            self.page.update()
+        except Exception:
+            pass
+        threading.Thread(target=self._update_download_worker, args=(dict(info),), daemon=True).start()
+
+    def _update_download_worker(self, info: dict) -> None:
+        dest = os.path.join(runtime_dir(), "updates")
+
+        def _progress(got, total):
+            total = total or int(info.get("size") or 0)
+            pct = int(got * 100 / total) if total else 0
+            pct = max(0, min(100, pct))
+            if pct != self._update_progress:
+                self._update_progress = pct
+                self._refresh_update_ui()
+                try:
+                    self.page.update()
+                except Exception:
+                    pass
+
+        try:
+            path = download_update(info, dest, progress=_progress)
+        except Exception as ex:
+            self._update_error = str(ex) or ex.__class__.__name__
+            self._update_state = "error"
+            self._update_progress = 0
+            self._refresh_update_ui()
+            try:
+                self.page.update()
+            except Exception:
+                pass
+            return
+        self._update_state = "verifying"
+        self._refresh_update_ui()
+        try:
+            self.page.update()
+        except Exception:
+            pass
+        ok, msg = stage_update_apply(path, args=list(sys.argv[1:]))
+        if not ok:
+            self._update_error = msg
+            self._update_state = "error"
+            self._refresh_update_ui()
+            try:
+                self.page.update()
+            except Exception:
+                pass
+            return
+        self._update_state = "applying"
+        self._refresh_update_ui()
+        try:
+            self.page.update()
+        except Exception:
+            pass
+        time.sleep(0.8)
+        try:
+            self.shutdown()
+        except Exception:
+            os._exit(0)
+
+    def _refresh_update_ui(self) -> None:
+        try:
+            st = getattr(self, "_update_state", "idle")
+            info = getattr(self, "_update_info", None) or {}
+            ver = info.get("version") or ""
+            short = {"checking": "正在检查更新…", "available": "发现新版本 {}".format(ver),
+                     "downloading": "正在下载… {}%".format(int(getattr(self, "_update_progress", 0) or 0)),
+                     "verifying": "正在校验更新包…", "applying": "正在重启并应用更新…",
+                     "uptodate": "已是最新版本", "error": "检查更新失败"}.get(st, "")
+            detailed = short
+            if st == "error":
+                detailed = "检查更新失败：{}".format((getattr(self, "_update_error", "") or "")[:90])
+            footer_txt = getattr(self, "update_status_text", None)
+            if footer_txt is not None:
+                footer_txt.value = short
+                footer_txt.color = C["primary"] if st == "available" else C["text2"]
+            st_val = getattr(self, "st_update_val", None)
+            if st_val is not None:
+                st_val.value = detailed
+            busy = st in ("checking", "downloading", "verifying", "applying")
+            for b in (getattr(self, "update_check_btn", None), getattr(self, "st_update_btn", None)):
+                if b is not None:
+                    b.disabled = busy
+            avail = (st == "available")
+            for b in (getattr(self, "update_apply_btn", None), getattr(self, "st_update_apply_btn", None)):
+                if b is not None:
+                    b.visible = avail
+                    b.disabled = not avail
+                    if avail:
+                        b.text = "一键更新到 {}".format(ver)
+            notes = getattr(self, "st_update_notes", None)
+            if notes is not None:
+                body = re.sub(r"\s+", " ", str(info.get("notes") or "")).strip()
+                if avail and body:
+                    notes.value = "更新说明：" + body[:240] + ("…" if len(body) > 240 else "")
+                    notes.visible = True
+                else:
+                    notes.visible = False
+            bar = getattr(self, "st_update_progress", None)
+            if bar is not None:
+                bar.visible = st in ("downloading", "verifying", "applying")
+                if st == "downloading":
+                    bar.value = (getattr(self, "_update_progress", 0) or 0) / 100.0
+                elif st in ("verifying", "applying"):
+                    bar.value = 1.0
+        except Exception:
+            pass
 
     def _refresh_settings_view(self) -> None:
         try:
@@ -2401,6 +2817,10 @@ def _clean_stale_mei() -> None:
 
 
 def main(page: ft.Page) -> None:
+    try:
+        _clean_update_leftovers()
+    except Exception:
+        pass
     # 内部自测用：读取 exe 同目录的 _selftest.json（提权后会丢环境变量，只能用文件传参）
     tcfg = {}
     _cfg_file = os.path.join(app_dir(), "_selftest.json")
@@ -2464,6 +2884,21 @@ def main(page: ft.Page) -> None:
                     pass
 
         threading.Thread(target=_auto_start, daemon=True).start()
+
+    # 内部自测用：MCON_UPDATE_AUTO=1 在发现新版本时自动点一次「一键更新」
+    if str(os.environ.get("MCON_UPDATE_AUTO") or "") in ("1", "true"):
+        def _auto_update():
+            time.sleep(3)
+            for _ in range(80):
+                try:
+                    if getattr(app, "_update_state", "") == "available":
+                        app._on_update_apply_click()
+                        return
+                except Exception:
+                    pass
+                time.sleep(0.5)
+
+        threading.Thread(target=_auto_update, daemon=True).start()
 
     # 首次启动自动弹一次教程；点过「不再提醒」就不再弹（「教程」按钮仍可手动打开）
     if not app.cfg.get("tutorial_muted") and str(tcfg.get("tutorial") or "") not in ("1", "true"):
